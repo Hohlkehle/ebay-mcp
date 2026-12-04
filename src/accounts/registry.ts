@@ -70,7 +70,6 @@ const toLocaleEnum = (contentLanguage: string): LocaleEnum => {
 export class AccountRegistry {
   private readonly byslug = new Map<string, LoadedAccount>();
   private readonly apiCache = new Map<string, EbaySellerApi>();
-  private readonly tokenRows = new Map<number, TokenRow>();
 
   private constructor(
     readonly tokenProvider: DbTokenProvider,
@@ -127,9 +126,6 @@ export class AccountRegistry {
     });
 
     const registry = new AccountRegistry(tokenProvider, accounts, env, logger);
-    for (const token of tokens) {
-      registry.tokenRows.set(token.accountId, token);
-    }
 
     logger.info(`Account DB mode: ${accounts.length} account(s) loaded`, {
       accounts: accounts.map((account) => ({
