@@ -300,3 +300,40 @@ describe('DbTokenProvider', () => {
     expect((failure as AccountAuthError).knownSlugs).toEqual(['depotop-de']);
   });
 });
+
+describe('DbTokenProvider — non-grant token errors', () => {
+  it('reports an OAuth client failure as a token-endpoint error, not a re-auth', async () => {
+    const { SecretCodec } = await import('@/accounts/crypto.js');
+    const codec = new SecretCodec(KEY_B64);
+    const store = new FakeStore();
+    store.rows.set(ACCOUNT_ID, {
+      accountId: ACCOUNT_ID,
+      refreshToken: codec.encrypt('refresh-token'),
+      reauthFailed: false,
+      accessToken: null,
+      expiresAt: null,
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      tokenResponse(
+        { error: 'invalid_client', error_description: 'client authentication failed' },
+        401,
+      ),
+    );
+    const provider = new DbTokenProvider({
+      store,
+      cache: new FakeCache(),
+      codec,
+      clientId: 'bad',
+      clientSecret: 'bad',
+      environment: 'production',
+      slugById: new Map([[ACCOUNT_ID, 'depotop-de']]),
+    });
+
+    const failure = await provider.getAccessToken('depotop-de').catch((error: unknown) => error);
+
+    expect((failure as AccountAuthError).kind).toBe('tokenEndpoint');
+    expect((failure as AccountAuthError).status).toBe(502);
+    // A client-auth failure must not flag the seller account for re-authorization.
+    expect(store.reauthMarked).toEqual([]);
+  });
+});

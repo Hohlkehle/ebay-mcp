@@ -453,3 +453,71 @@ describe('Environment Configuration', () => {
     });
   });
 });
+
+describe('Account DB mode settings', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    delete process.env.DB_HOST;
+    delete process.env.DB_NAME;
+    delete process.env.REDIS_HOST;
+    delete process.env.EBAY_MCP_DEFAULT_ACCOUNT;
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it('is off until both DB_HOST and DB_NAME are set', async () => {
+    const { isAccountDbMode } = await import('@/shared/environment.js');
+
+    expect(isAccountDbMode()).toBe(false);
+    process.env.DB_HOST = '127.0.0.1';
+    expect(isAccountDbMode()).toBe(false);
+    process.env.DB_NAME = 'ebay_messaging';
+    expect(isAccountDbMode()).toBe(true);
+  });
+
+  it('parses database settings with sane defaults', async () => {
+    const { getDbSettings } = await import('@/shared/environment.js');
+    process.env.DB_HOST = 'db.local';
+    process.env.DB_NAME = 'ebay_messaging';
+
+    expect(getDbSettings()).toEqual({
+      host: 'db.local',
+      port: 3306,
+      user: '',
+      password: '',
+      database: 'ebay_messaging',
+    });
+  });
+
+  it('disables the Redis cache when REDIS_HOST is unset', async () => {
+    const { getRedisSettings } = await import('@/shared/environment.js');
+
+    expect(getRedisSettings()).toBeUndefined();
+    process.env.REDIS_HOST = '127.0.0.1';
+    expect(getRedisSettings()).toMatchObject({ host: '127.0.0.1', port: 6379, db: 0 });
+  });
+
+  it('skips the RuName warning in DB mode', () => {
+    process.env.EBAY_CLIENT_ID = 'id';
+    process.env.EBAY_CLIENT_SECRET = 'secret';
+    delete process.env.EBAY_REDIRECT_URI;
+    process.env.DB_HOST = '127.0.0.1';
+    process.env.DB_NAME = 'ebay_messaging';
+
+    const validation = validateEnvironmentConfig();
+    expect(validation.warnings.some((warning) => warning.includes('EBAY_REDIRECT_URI'))).toBe(
+      false,
+    );
+
+    delete process.env.DB_HOST;
+    delete process.env.DB_NAME;
+    const fallbackValidation = validateEnvironmentConfig();
+    expect(
+      fallbackValidation.warnings.some((warning) => warning.includes('EBAY_REDIRECT_URI')),
+    ).toBe(true);
+  });
+});

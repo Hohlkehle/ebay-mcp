@@ -4,7 +4,9 @@ export type AccountAuthErrorKind =
   | 'unknownAccount'
   | 'dbUnavailable'
   | 'missingKey'
-  | 'ambiguousAccount';
+  | 'ambiguousAccount'
+  | 'config'
+  | 'tokenEndpoint';
 
 /** HTTP-like status returned to MCP clients for the failure kind. */
 const STATUS_BY_KIND: Record<AccountAuthErrorKind, number> = {
@@ -13,6 +15,8 @@ const STATUS_BY_KIND: Record<AccountAuthErrorKind, number> = {
   dbUnavailable: 503,
   ambiguousAccount: 400,
   missingKey: 500,
+  config: 500,
+  tokenEndpoint: 502,
 };
 
 /**

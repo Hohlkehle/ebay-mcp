@@ -268,8 +268,8 @@ export class DbTokenProvider {
 
     const description = data?.error_description ?? data?.error ?? `HTTP ${response.status}`;
     throw new AccountAuthError(
-      'reauth',
-      `eBay rejected the token refresh for "${slug}": ${description}`,
+      'tokenEndpoint',
+      `eBay rejected the token refresh for "${slug}": ${description}. This is a server-side token endpoint error, not a revoked authorization; flip EBAY_ENVIRONMENT if the account lives in the other environment.`,
       { slug },
     );
   }

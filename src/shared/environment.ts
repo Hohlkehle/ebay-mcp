@@ -269,7 +269,8 @@ export const validateEnvironmentConfig = (): EnvironmentValidationResult => {
           '(it looks like "YourApp-YourApp-abc-def-ghi") from https://developer.ebay.com/my/auth.',
       );
     }
-  } else {
+  } else if (!isAccountDbMode()) {
+    // In DB mode the account database owns consent, so a missing RuName is expected.
     warnings.push(
       'EBAY_REDIRECT_URI is not set. User OAuth flow will not work. Set this to enable user token generation.',
     );
