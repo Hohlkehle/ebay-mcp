@@ -5,9 +5,9 @@
 ## Предусловия
 
 - БД ebay_messaging доступна, `accounts`/`platforms`/`ebay_tokens` заполнены.
-- У владельца получен `SECRETS_MASTER_KEY` (тот же, что у ebay_messaging).
+- Пользователь БД для MCP-сервера имеет право только SELECT на эти три таблицы.
+- `ebay_messaging` запущен и сам обновляет access-токены: MCP-сервер их не выпускает.
 - Node >= 24, `pnpm install` выполнен в `E:/source/ebay-mcp-depotop`.
-- Для live-проверки нужен рабочий eBay developer app (client_id/secret).
 
 ## 1. Базовая проверка без БД (фолбэк не сломан)
 
@@ -25,28 +25,24 @@ pnpm vitest run tests/unit/accounts
 ```
 
 Ожидаемо:
-- расшифровка фикстурного конверта совпадает с исходным plaintext;
-- неверный ключ → ошибка без конверта в тексте;
-- каскад: второй вызов не делает refresh, пока токен жив;
-- параллельные вызовы → ровно один HTTP-запрос refresh;
-- `invalid_grant` → `reauth_failed` и ошибка `reauth`;
+- второй вызов берёт токен из памяти, не читая БД;
+- ни одного вызова `fetch` (в DB-режиме MCP не ходит в token-эндпоинт eBay);
+- у тестового стор-объекта нет методов записи — только чтение;
+- просроченный токен → ошибка `reauth` (409) с текстом про ebay_messaging;
 - `EBAY_UK` → `EBAY_GB`.
 
 ## 3. Старт в DB-режиме (без обращений к eBay)
 
 ```bash
-DB_HOST=... DB_NAME=ebay_messaging SECRETS_MASTER_KEY=... \
-EBAY_CLIENT_ID=... EBAY_CLIENT_SECRET=... EBAY_ENVIRONMENT=production \
-pnpm dev
+DB_HOST=... DB_NAME=ebay_messaging DB_USER=... DB_PASSWORD=... pnpm dev
 ```
 
 В логе:
-- `DB mode: N accounts loaded` (5, если БД полная);
+- `Account DB mode: N account(s) loaded` (5, если БД полная);
 - список слагов и `needsReauth` по каждому;
 - предупреждение, если Redis не задан.
 
-Без `SECRETS_MASTER_KEY` старт завершается ошибкой `missingKey`.
-Без `DB_HOST` — предупреждение и `.env`-режим.
+Без `DB_HOST`/`DB_NAME` — `.env`-режим.
 
 ## 4. Проверка тулзов (MCP Inspector или Claude)
 
@@ -71,26 +67,28 @@ depotop, depotop-fr, depotop-de, depotop-it, depotop-uk
 Ожидаемо: все 5 успешны; в логах запросов `X-EBAY-C-MARKETPLACE-ID` соответствует платформе,
 для DE/IT/UK Trading-вызовы несут свой `X-EBAY-API-SITEID`.
 
-## 6. Проверка переавторизации
+## 6. Проверка отсутствия валидного токена
 
-В временной строке (или на тестовом аккаунте) заменить `refresh_token` на конверт с заведомо неверным содержимым, с верным ключом:
+На тестовом аккаунте (только в согласовании с владельцем БД) дождаться истечения токена
+или использовать аккаунт, у которого `access_token` пуст:
 
 ```sql
-UPDATE ebay_tokens SET refresh_token = 'v1:<...>' WHERE account_id = <test>;
+SELECT slug, access_token IS NOT NULL AS has_token, expires_at, reauth_failed
+  FROM accounts a JOIN ebay_tokens t ON t.account_id = a.id;
 ```
 
 Ожидаемо:
-- вызов → ошибка 409 «требуется переавторизация»;
+- вызов → ошибка 409 «нет валидного access-токена … обновление выполняет ebay_messaging»;
 - `ebay_account_status` → `needsReauth: true`;
-- в логе `ebay_tokens` нет токен-материала;
-- после рестарта статус сохраняется.
+- в логе нет токен-материала.
 
-Восстановить строку из резервной копии.
+MCP-сервер **не** исправляет это сам: токен обновляет ebay_messaging.
 
-## 7. Проверка отсутствия записи в `.env` и relay
+## 7. Проверка отсутствия записи в `.env` и БД
 
 - `git diff .env` (или контрольная сумма до/после) — без изменений.
-- `SELECT COUNT(*) FROM oauth_relay_callbacks WHERE processed_at IS NOT NULL;` — не растёт после наших refresh.
+- `SELECT MAX(updated_at) FROM ebay_tokens;` до и после прогона — не меняется.
+- `SELECT COUNT(*) FROM oauth_relay_callbacks WHERE processed_at IS NOT NULL;` — не растёт.
 
 ## 8. HTTP-транспорт
 

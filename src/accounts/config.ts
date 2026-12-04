@@ -14,7 +14,7 @@ import process from 'node:process';
  * Build the account registry from process environment variables.
  *
  * @returns The loaded registry, or `undefined` when not in DB mode (`.env` flow).
- * @throws {AccountAuthError} on fatal misconfiguration (`missingKey`, `dbUnavailable`).
+ * @throws {AccountAuthError} `dbUnavailable` when the account database cannot be read.
  */
 export const createAccountRegistryFromEnv = async (): Promise<AccountRegistry | undefined> => {
   if (!isAccountDbMode()) {
@@ -27,7 +27,6 @@ export const createAccountRegistryFromEnv = async (): Promise<AccountRegistry | 
     {
       db: getDbSettings(),
       redis: getRedisSettings(),
-      secretsMasterKey: process.env.SECRETS_MASTER_KEY ?? '',
       clientId: process.env.EBAY_CLIENT_ID ?? '',
       clientSecret: process.env.EBAY_CLIENT_SECRET ?? '',
       environment: process.env.EBAY_ENVIRONMENT === 'production' ? 'production' : 'sandbox',

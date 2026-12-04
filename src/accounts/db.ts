@@ -22,12 +22,11 @@ export interface DbAccountRow {
 }
 
 /**
- * Read/write access to the shared account tables.
+ * Read-only access to the shared account tables.
  *
- * Only the existing ebay_messaging schema is touched: `accounts` and
- * `platforms` are read-only, and `ebay_tokens` gets exactly three kinds of
- * update (access-token mirror, re-auth flag, rotated refresh token). The
- * schema is never created or migrated from here.
+ * The ebay_messaging schema is never created, migrated or written from here:
+ * `accounts`, `platforms`, and `ebay_tokens` are only read. Authorization
+ * (consent, refresh, re-auth flagging) belongs to ebay_messaging.
  *
  * Every connection is pinned to UTC (`SET time_zone = '+00:00'`), as the shared
  * database server runs in a non-UTC zone and expiry math compares timestamps.
@@ -37,17 +36,6 @@ export interface AccountStore {
   listTokenRows(): Promise<TokenRow[]>;
   /** One account's token row, or null when the account has never been connected. */
   getTokenRow(accountId: number): Promise<TokenRow | null>;
-  /** Mirror a freshly minted access token and clear the re-auth flag. */
-  saveAccessToken(accountId: number, accessToken: string, expiresAt: Date): Promise<void>;
-  /** Persist a rotated refresh token alongside the new access token. */
-  saveAccessTokenAndRefreshToken(
-    accountId: number,
-    accessToken: string,
-    expiresAt: Date,
-    refreshToken: string,
-  ): Promise<void>;
-  /** Record that eBay refused the refresh token. */
-  markReauthFailed(accountId: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -152,38 +140,6 @@ export class MySqlAccountStore implements AccountStore {
     );
     const [row] = rows;
     return row === undefined ? null : toTokenRow(row);
-  }
-
-  async saveAccessToken(accountId: number, accessToken: string, expiresAt: Date): Promise<void> {
-    await this.pool.execute(
-      `UPDATE ebay_tokens
-          SET access_token = ?, expires_at = ?, reauth_failed = 0, updated_at = NOW()
-        WHERE account_id = ?`,
-      [accessToken, expiresAt, accountId],
-    );
-  }
-
-  async saveAccessTokenAndRefreshToken(
-    accountId: number,
-    accessToken: string,
-    expiresAt: Date,
-    refreshToken: string,
-  ): Promise<void> {
-    await this.pool.execute(
-      `UPDATE ebay_tokens
-          SET access_token = ?, expires_at = ?, refresh_token = ?, reauth_failed = 0, updated_at = NOW()
-        WHERE account_id = ?`,
-      [accessToken, expiresAt, refreshToken, accountId],
-    );
-  }
-
-  async markReauthFailed(accountId: number): Promise<void> {
-    await this.pool.execute(
-      `UPDATE ebay_tokens
-          SET access_token = NULL, expires_at = NULL, reauth_failed = 1, updated_at = NOW()
-        WHERE account_id = ?`,
-      [accountId],
-    );
   }
 
   async close(): Promise<void> {

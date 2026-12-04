@@ -107,6 +107,11 @@ describe('loadLocalMedia', () => {
   });
 
   it('resolves symlinks before the containment check', async () => {
+    // Windows without Developer Mode refuses symlinks (EPERM); the fixture then
+    // holds a plain copy, which proves nothing about link resolution.
+    if (!fixture.escapingLinkIsSymlink) {
+      return;
+    }
     const message = await failureOf(loadLocalMedia(fixture.escapingLink, 'image', access));
 
     expect(message).toContain('outside the allowed media directories');

@@ -1,13 +1,8 @@
-import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountStore, DbAccountRow } from '@/accounts/db.js';
-import { SecretCodec } from '@/accounts/crypto.js';
 import type { TokenCache } from '@/accounts/redisCache.js';
 import { AccountRegistry } from '@/accounts/registry.js';
 import { AccountAuthError, type TokenRow } from '@/accounts/types.js';
-
-const KEY_B64 = randomBytes(32).toString('base64');
-const codec = new SecretCodec(KEY_B64);
 
 const accountRows: DbAccountRow[] = [
   {
@@ -65,9 +60,6 @@ class FakeStore implements AccountStore {
   async getTokenRow(accountId: number): Promise<TokenRow | null> {
     return this.tokens.find((token) => token.accountId === accountId) ?? null;
   }
-  async saveAccessToken(): Promise<void> {}
-  async saveAccessTokenAndRefreshToken(): Promise<void> {}
-  async markReauthFailed(): Promise<void> {}
   async close(): Promise<void> {}
 }
 
@@ -80,7 +72,6 @@ const noopCache: TokenCache = {
 
 const envFor = (defaultAccount?: string) => ({
   db: { host: 'localhost', port: 3306, user: 'u', password: 'p', database: 'ebay_messaging' },
-  secretsMasterKey: KEY_B64,
   clientId: 'client-id',
   clientSecret: 'client-secret',
   environment: 'production' as const,
@@ -126,18 +117,18 @@ describe('AccountRegistry', () => {
     expect(registry.apiFor('depotop-de')).toBe(registry.apiFor('depotop-de'));
   });
 
-  it('reports connection state from the token row', async () => {
+  it('reflects the token state ebay_messaging stored', async () => {
     const tokens: TokenRow[] = [
       {
         accountId: 1,
-        refreshToken: codec.encrypt('refresh-1'),
+        refreshToken: 'v1:stored:refresh:envelope-1',
         reauthFailed: false,
-        accessToken: null,
-        expiresAt: null,
+        accessToken: 'stored-access-token',
+        expiresAt: new Date(Date.now() + 3_600_000),
       },
       {
         accountId: 3,
-        refreshToken: codec.encrypt('refresh-3'),
+        refreshToken: 'v1:stored:refresh:envelope-3',
         reauthFailed: true,
         accessToken: null,
         expiresAt: null,
@@ -150,11 +141,13 @@ describe('AccountRegistry', () => {
       noopCache,
     );
 
+    // A stored, unexpired access token is the only thing that makes an account usable.
     expect(registry.get('depotop').connected).toBe(true);
     expect(registry.get('depotop').needsReauth).toBe(false);
     expect(registry.get('depotop-de').needsReauth).toBe(true);
-    // No token row at all: not connected, awaiting the first authorization.
+    // No token row at all: ebay_messaging has not authorized it yet.
     expect(registry.get('depotop-fr').connected).toBe(false);
+    expect(registry.get('depotop-fr').needsReauth).toBe(true);
   });
 
   it('refuses to guess among several accounts', async () => {
@@ -210,25 +203,20 @@ describe('AccountRegistry', () => {
   });
 
   it('fails loudly when the DB is unreachable', async () => {
-    const broken: AccountStore = {
-      ...new FakeStore(),
+    const base = new FakeStore();
+    const broken: AccountStore = Object.assign(base, {
       listAccountsWithPlatforms: async () => {
         throw new Error('connect ECONNREFUSED');
       },
-    };
-
-    await expect(AccountRegistry.load(envFor(), logger, broken, noopCache)).rejects.toMatchObject({
-      kind: 'dbUnavailable',
+      listTokenRows: async () => [],
     });
-  });
 
-  it('requires the master key before touching the DB', async () => {
-    const store = new FakeStore();
-    const listSpy = vi.spyOn(store, 'listAccountsWithPlatforms');
+    const failure = await AccountRegistry.load(envFor(), logger, broken, noopCache).catch(
+      (error: unknown) => error,
+    );
 
-    await expect(
-      AccountRegistry.load({ ...envFor(), secretsMasterKey: '' }, logger, store, noopCache),
-    ).rejects.toMatchObject({ kind: 'missingKey' });
-    expect(listSpy).not.toHaveBeenCalled();
+    expect(failure).toBeInstanceOf(AccountAuthError);
+    expect((failure as AccountAuthError).kind).toBe('dbUnavailable');
+    expect((failure as AccountAuthError).status).toBe(503);
   });
 });

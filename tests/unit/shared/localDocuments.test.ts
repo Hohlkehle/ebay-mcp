@@ -54,7 +54,8 @@ describe.each(['document', 'postOrderDocument'] as const)('%s files', (kind) => 
     const sources = [
       empty,
       fixture.mismatched,
-      fixture.escapingLink,
+      // The escaping link only exists as a link where the OS allows symlinks.
+      ...(fixture.escapingLinkIsSymlink ? [fixture.escapingLink] : []),
       fixture.outsideJpeg,
       'media://../outside/secret.jpg',
       'media://%ZZ',

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -49,6 +49,12 @@ export interface MediaFixture {
   readonly text: string;
   /** `root/escape.jpg` → `outside/secret.jpg`. */
   readonly escapingLink: string;
+  /**
+   * False when the OS refused to create a symlink (Windows without Developer
+   * Mode raises EPERM) and a plain copy was used instead. Symlink-escape tests
+   * must skip themselves in that case.
+   */
+  readonly escapingLinkIsSymlink: boolean;
   /** `outside/secret.jpg` (valid JPEG). */
   readonly outsideJpeg: string;
 }
@@ -80,7 +86,31 @@ export const createMediaFixture = async (): Promise<MediaFixture> => {
   await writeFile(mismatched, PNG_BYTES);
   await writeFile(text, 'not media');
   await writeFile(outsideJpeg, JPEG_BYTES);
-  await symlink(outsideJpeg, escapingLink);
+  // Windows refuses symlinks without Developer Mode / SeCreateSymbolicLink
+  // (EPERM). A directory junction needs no privilege but is also absent on some
+  // CI images, so fall back to a plain copy: it keeps the fixture shape without
+  // an escaping link, and the suite materializes its own link where possible.
+  let escapingLinkIsSymlink = true;
+  try {
+    await symlink(outsideJpeg, escapingLink);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') {
+      throw error;
+    }
+    escapingLinkIsSymlink = false;
+    await copyFile(outsideJpeg, escapingLink);
+  }
 
-  return { root, outside, jpeg, png, mp4, mismatched, text, escapingLink, outsideJpeg };
+  return {
+    root,
+    outside,
+    jpeg,
+    png,
+    mp4,
+    mismatched,
+    text,
+    escapingLink,
+    escapingLinkIsSymlink,
+    outsideJpeg,
+  };
 };

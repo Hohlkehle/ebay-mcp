@@ -94,7 +94,12 @@ describe('feed file limits and access', () => {
 
   it('applies the media allowlist: disabled access, traversal, symlink escapes and empty files', async () => {
     const empty = await writeFeed('empty.csv', '');
-    const sources = [empty, fixture.escapingLink, 'media://../outside/secret.jpg', 'relative.xml'];
+    const sources = [
+      empty,
+      ...(fixture.escapingLinkIsSymlink ? [fixture.escapingLink] : []),
+      'media://../outside/secret.jpg',
+      'relative.xml',
+    ];
 
     const errors = await Promise.all(sources.map((source) => rejectionOf(source)));
     const disabled = await rejectionOf(await writeFeed('ok.xml', XML), {

@@ -1,6 +1,6 @@
 # Data Model — DB-backed multi-account credentials
 
-Существующая схема ebay_messaging. **Не создаём и не мигрируем**; колонки читаем как есть, пишем только три колонки `ebay_tokens`.
+Существующая схема ebay_messaging. **Только чтение**: не создаём, не мигрируем и не пишем ни одной колонки.
 
 ## Account (`accounts`)
 
@@ -29,16 +29,15 @@
 |---|---|---|---|
 | `id` | INT PK | read | |
 | `account_id` | INT UNIQUE | read | |
-| `refresh_token` | TEXT NOT NULL | read, write (только ротация) | конверт `v1:<b64 iv>:<b64 tag>:<b64 ct>` |
-| `reauth_failed` | BOOLEAN | read, write | 1 = нужна переавторизация; сбрасывается успешным refresh |
-| `access_token` | TEXT NULL | read, write | зеркало кэша |
-| `expires_at` | TIMESTAMP NULL | read, write | UTC |
-| `updated_at` | TIMESTAMP | write | `NOW()` при обновлении |
+| `refresh_token` | TEXT NOT NULL | — (не читается) | конверт, принадлежит ebay_messaging |
+| `reauth_failed` | BOOLEAN | read | 1 = нужна переавторизация (ставит ebay_messaging) |
+| `access_token` | TEXT NULL | read | готовый токен от ebay_messaging |
+| `expires_at` | TIMESTAMP NULL | read | UTC |
+| `updated_at` | TIMESTAMP | read | информативно |
 
 **Инварианты:**
-- `refresh_token` никогда не логируется и не возвращается наружу; наружу — только `AccountTokenStatus` без материала.
-- Строка создаётся только при наличии валидного refresh (после успешного обмена — не в этой фиче; у нас — при ротации от eBay, если строки нет и аккаунт существует).
-- `reauth_failed = 1` и `access_token = NULL` выставляются атомарно в одном UPDATE.
+- `refresh_token` не расшифровывается и не логируется; наружу — только `AccountTokenStatus` без материала.
+- MCP-сервер не делает ни INSERT, ни UPDATE: авторизацию ведёт ebay_messaging.
 
 ## Domain-типы (наш код)
 
@@ -50,7 +49,7 @@ interface AccountInfo {
   domain: string;          // 'ebay.fr'
   marketplaceId: string;   // нормализованный: 'EBAY_GB'
   contentLanguage: string; // 'fr-FR'
-  connected: boolean;      // есть расшифровываемый refresh и reauth_failed = 0
+  connected: boolean;      // есть валидный access-токен и reauth_failed = 0
   needsReauth: boolean;
 }
 
@@ -62,11 +61,18 @@ interface AccountTokenStatus {
   source: 'memory' | 'redis' | 'db' | null;
 }
 
-type AccountAuthErrorKind = 'reauth' | 'unknownAccount' | 'dbUnavailable' | 'missingKey';
+type AccountAuthErrorKind =
+  | 'reauth'
+  | 'unknownAccount'
+  | 'dbUnavailable'
+  | 'ambiguousAccount'
+  | 'tokenEndpoint'
+  | 'config';
 
 class AccountAuthError extends Error {
   kind: AccountAuthErrorKind;
   slug?: string;
+  knownSlugs?: readonly string[];
   cause?: unknown;
 }
 ```
@@ -74,35 +80,23 @@ class AccountAuthError extends Error {
 ## Состояния токена (на аккаунт)
 
 ```text
-            refresh ok                     refresh ok
-[no token] ─────────────▶ [valid access] ──────────────▶ [valid access]
-     │                          │
-     │ invalid_grant            │ invalid_grant
-     ▼                          ▼
-[not connected]           [needs reauth] ──(успех в ebay_messaging / refresh)──▶ [valid access]
-                                ▲
-                                │ 401 дважды подряд
-                          [reauthFailed]
+[no row / expired / reauth_failed=1] ──(ebay_messaging обновил токен)──▶ [valid access]
+        │                                                                        │
+        └── вызов → 409 «нет валидного токена»                истечение TTL ─────┘
 ```
 
-- `not connected` — строки нет либо refresh не расшифровывается.
-- `needs reauth` — `reauth_failed=1`; все вызовы аккаунта отвечают 409-подобной ошибкой без обращения к eBay.
-- Переход из `needs reauth` в `valid` — только следующим успешным refresh (в т.ч. после переавторизации в ebay_messaging).
+- `valid access` — `access_token` не пуст и до `expires_at` больше 60 с.
+- `needs reauth` — строки нет, токен истёк или `reauth_failed = 1`; вызов отвечает 409 без обращения к eBay.
+- Переход в `valid` происходит только у ebay_messaging; MCP-сервер видит его на следующем чтении (после `invalidate`/истечения кэша).
 
 ## Кэши
 
 | Слой | Ключ/место | Значение | TTL | Роль |
 |---|---|---|---|---|
 | Память | `Map<slug,{token,expiresAtMs}>` | access-токен | до `expiresAtMs - 60s` | горячий, без сети |
-| Redis | `ebay:tokens:<slug>` | `{accessToken, expiresAtMs}` | `min(3600, max(60, expires_in-120))` | общий с ebay_messaging |
-| DB | `ebay_tokens.access_token/expires_at` | access-токен | до `expiresAtMs - 60s` | переживает рестарт |
+| Redis | `ebay:tokens:<slug>` | `{accessToken, expiresAtMs}` | TTL, выставленный ebay_messaging | общий с ebay_messaging |
+| DB | `ebay_tokens.access_token/expires_at` | access-токен | до `expiresAtMs - 60s` | источник истины |
 
-## Матрица записи в БД
+## Запись в БД
 
-| Операция | Колонки |
-|---|---|
-| успешный refresh | `access_token`, `expires_at`, `reauth_failed=0`, `updated_at` |
-| `invalid_grant` | `access_token=NULL`, `expires_at=NULL`, `reauth_failed=1`, `updated_at` |
-| eBay вернул новый refresh | `refresh_token` (зашифрован), остальное как при успешном refresh |
-
-Никаких других записей нет: `accounts`/`platforms` — read-only.
+Нет. Только SELECT к `accounts`, `platforms`, `ebay_tokens`.

@@ -233,8 +233,9 @@ export const validateEnvironmentConfig = (): EnvironmentValidationResult => {
 
   // Client credentials are required only when this server authenticates to eBay
   // itself. In proxy auth mode (EBAY_MCP_DISABLE_AUTH_HEADER=true) the upstream
-  // proxy supplies authentication, so missing credentials are expected, not errors.
-  if (!proxyAuth.disableAuthHeader) {
+  // proxy supplies authentication, and in account-DB mode the access tokens come
+  // pre-minted from the shared database — both need no app credentials.
+  if (!proxyAuth.disableAuthHeader && !isAccountDbMode()) {
     if (!process.env.EBAY_CLIENT_ID) {
       errors.push('EBAY_CLIENT_ID is not set. OAuth will not work.');
     }
@@ -392,7 +393,6 @@ export const getRedisSettings = (): RedisSettings | undefined => {
 /** Slug used as the default when a call does not name an account. */
 export const getDefaultAccountSlug = (): string | undefined =>
   (process.env.EBAY_MCP_DEFAULT_ACCOUNT ?? '').trim() || undefined;
-
 
 /**
  * Trading API site IDs for each REST marketplace ID.

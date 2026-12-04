@@ -3,7 +3,6 @@ export type AccountAuthErrorKind =
   | 'reauth'
   | 'unknownAccount'
   | 'dbUnavailable'
-  | 'missingKey'
   | 'ambiguousAccount'
   | 'config'
   | 'tokenEndpoint';
@@ -14,7 +13,6 @@ const STATUS_BY_KIND: Record<AccountAuthErrorKind, number> = {
   unknownAccount: 404,
   dbUnavailable: 503,
   ambiguousAccount: 400,
-  missingKey: 500,
   config: 500,
   tokenEndpoint: 502,
 };

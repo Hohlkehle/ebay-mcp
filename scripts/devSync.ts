@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 import chalk from 'chalk';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'fs';
-import { join, dirname, basename } from 'path';
-import { fileURLToPath } from 'url';
-import { execFileSync, execSync } from 'child_process';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { join, dirname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, execSync } from 'node:child_process';
 import { Effect, Either } from 'effect';
 import { getErrorMessage } from '@/shared/errors.js';
 import process from 'node:process';
@@ -61,7 +61,7 @@ function showSpinner(message: string): () => void {
   }, 80);
   return () => {
     clearInterval(interval);
-    process.stdout.write('\r' + ' '.repeat(message.length + 10) + '\r');
+    process.stdout.write(`\r${' '.repeat(message.length + 10)}\r`);
   };
 }
 
@@ -144,7 +144,9 @@ function generateTypes(): number {
   let skipped = 0;
 
   function processDirectory(dir: string): void {
-    if (!existsSync(dir)) return;
+    if (!existsSync(dir)) {
+      return;
+    }
 
     const entries = readdirSync(dir, { withFileTypes: true });
 
@@ -248,7 +250,9 @@ function extractEndpointsFromSpecs(): EndpointInfo[] {
   const endpoints: EndpointInfo[] = [];
 
   function processDirectory(dir: string): void {
-    if (!existsSync(dir)) return;
+    if (!existsSync(dir)) {
+      return;
+    }
 
     const entries = readdirSync(dir, { withFileTypes: true });
 
@@ -272,7 +276,9 @@ function extractEndpointsFromSpecs(): EndpointInfo[] {
         }
 
         const spec = parsedSpec.right;
-        if (!spec.paths) continue;
+        if (!spec.paths) {
+          continue;
+        }
 
         for (const [path, methods] of Object.entries(spec.paths)) {
           for (const [method, details] of Object.entries(methods)) {
@@ -295,7 +301,9 @@ function extractEndpointsFromSpecs(): EndpointInfo[] {
 }
 
 function collectToolNames(dir: string, tools: Set<string>): void {
-  if (!existsSync(dir)) return;
+  if (!existsSync(dir)) {
+    return;
+  }
 
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const fullPath = join(dir, entry.name);
@@ -331,7 +339,9 @@ function getImplementedApiMethods(): Set<string> {
   const apiDirs = [join(PROJECT_ROOT, 'src/ebay-apis'), join(PROJECT_ROOT, 'src/ebay-client')];
 
   function processDirectory(dir: string): void {
-    if (!existsSync(dir)) return;
+    if (!existsSync(dir)) {
+      return;
+    }
 
     const entries = readdirSync(dir, { withFileTypes: true });
 
@@ -363,7 +373,9 @@ function getImplementedApiMethods(): Set<string> {
           for (const match of methodMatches) {
             const name = match[1] || match[2];
             // Skip common non-method bindings that the broader regex can catch.
-            if (!name || name === 'const' || name === 'let' || name === 'var') continue;
+            if (!name || name === 'const' || name === 'let' || name === 'var') {
+              continue;
+            }
             methods.add(name);
           }
         }
@@ -463,7 +475,9 @@ function showMissingEndpoints(missing: EndpointInfo[]): void {
   const grouped = missing.reduce(
     (acc, ep) => {
       const key = ep.path.split('/')[1] || 'other';
-      if (!acc[key]) acc[key] = [];
+      if (!acc[key]) {
+        acc[key] = [];
+      }
       acc[key].push(ep);
       return acc;
     },

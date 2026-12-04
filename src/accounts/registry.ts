@@ -1,5 +1,4 @@
 import type { AccountStore, DbAccountRow, DbConfig } from '@/accounts/db.js';
-import { SecretCodec } from '@/accounts/crypto.js';
 import {
   contentLanguageFor,
   localeForContentLanguage,
@@ -28,7 +27,6 @@ import { LocaleEnum } from '@/shared/ebayEnums.js';
 export interface RegistryEnvironment {
   readonly db: DbConfig;
   readonly redis?: RedisConfig;
-  readonly secretsMasterKey: string;
   readonly clientId: string;
   readonly clientSecret: string;
   readonly environment: EbayEnvironment;
@@ -88,9 +86,9 @@ export class AccountRegistry {
   /**
    * Load accounts, platforms, and token rows from the DB.
    *
-   * @param env - DB/Redis credentials and shared eBay app settings.
+   * @param env - DB/Redis settings and shared eBay app settings.
    * @param logger - Startup logger for the loaded-account summary.
-   * @throws {AccountAuthError} `missingKey` / `dbUnavailable` on fatal misconfiguration.
+   * @throws {AccountAuthError} `dbUnavailable` when the database cannot be read.
    */
   static async load(
     env: RegistryEnvironment,
@@ -98,8 +96,6 @@ export class AccountRegistry {
     store: AccountStore,
     cache?: TokenCache,
   ): Promise<AccountRegistry> {
-    const codec = new SecretCodec(env.secretsMasterKey);
-
     let rows: DbAccountRow[];
     let tokens: TokenRow[];
     try {
@@ -118,7 +114,7 @@ export class AccountRegistry {
     const tokenByAccountId = new Map(tokens.map((token) => [token.accountId, token]));
 
     const accounts = rows.map((row) =>
-      AccountRegistry.buildAccount(env, codec, row, tokenByAccountId.get(row.id)),
+      AccountRegistry.buildAccount(env, row, tokenByAccountId.get(row.id)),
     );
 
     const tokenCache =
@@ -127,11 +123,6 @@ export class AccountRegistry {
     const tokenProvider = new DbTokenProvider({
       store,
       cache: tokenCache,
-      codec,
-      clientId: env.clientId,
-      clientSecret: env.clientSecret,
-      environment: env.environment,
-      apiBaseUrl: env.apiBaseUrl,
       slugById,
     });
 
@@ -155,14 +146,20 @@ export class AccountRegistry {
 
   private static buildAccount(
     env: RegistryEnvironment,
-    codec: SecretCodec,
     row: DbAccountRow,
     token: TokenRow | undefined,
   ): LoadedAccount {
     const marketplaceId = normalizeMarketplaceId(row.marketplace);
     const contentLanguage = contentLanguageFor(row.lang);
-    const decryptable = token !== undefined && codec.canDecrypt(token.refreshToken);
-    const needsReauth = token === undefined ? false : token.reauthFailed || !decryptable;
+    // ebay_messaging is the sole owner of authorization state; the registry only
+    // reflects what it stored. A row with reauth_failed=1 (or no row at all)
+    // means the account cannot be used until it is re-authorized there.
+    const hasAccessToken =
+      token !== undefined &&
+      token.accessToken != null &&
+      token.expiresAt !== null &&
+      !token.reauthFailed;
+    const needsReauth = token === undefined || token.reauthFailed;
 
     return {
       row,
@@ -173,7 +170,7 @@ export class AccountRegistry {
         domain: row.domain,
         marketplaceId,
         contentLanguage,
-        connected: token !== undefined && decryptable && !token.reauthFailed,
+        connected: hasAccessToken,
         needsReauth,
       },
       config: {

@@ -6,7 +6,7 @@
 
 ## Summary
 
-Заменить `.env`-источник токенов на общую БД ebay_messaging (`accounts` / `platforms` / `ebay_tokens`) и сделать один инстанс MCP multi-account. Технически: новый слой `src/accounts/` (пул MySQL, расшифровка AES-256-GCM, провайдер токена с Redis-кэшем и DB-зеркалом, реестр аккаунтов), точка маршрутизации в `registerTool` (`src/server/runtime.ts`) по опциональному аргументу `account`, конфиг eBay на аккаунт вместо глобального `getEbayConfig()`, удаление тулзов, пишущих токены.
+Заменить `.env`-источник токенов на общую БД ebay_messaging (`accounts` / `platforms` / `ebay_tokens`) и сделать один инстанс MCP multi-account. Технически: новый слой `src/accounts/` (read-only пул MySQL, провайдер токена, читающего готовый access-токен из БД и Redis, реестр аккаунтов), точка маршрутизации в `registerTool` (`src/server/runtime.ts`) по опциональному аргументу `account`, конфиг eBay на аккаунт вместо глобального `getEbayConfig()`, удаление тулзов, пишущих токены. Авторизацию не трогаем: refresh, consent и ротация — только в ebay_messaging.
 
 ## Technical Context
 
@@ -16,13 +16,13 @@
 
 **Storage**: MariaDB ebay_messaging (только существующие таблицы; новые не создаются, схема не мигрируется) + Redis (ключи `ebay:tokens:<slug>` в формате ebay_messaging).
 
-**Testing**: vitest (`tests/unit`, `tests/integration`), существующие хелперы `mockHttp`, `mockTokenStorage`; новые фейки: fake MySQL-репозиторий, fake Redis, фикстуры конвертов AES-256-GCM.
+**Testing**: vitest (`tests/unit`, `tests/integration`), существующие хелперы `mockHttp`, `mockTokenStorage`; новые фейки: fake MySQL-репозиторий (read-only), fake Redis.
 
 **Target Platform**: Node CLI (stdio transport) и HTTP transport (Express, streamable MCP).
 
 **Project Type**: single project — MCP-сервер (библиотека тулзов + два транспорта).
 
-**Performance Goals**: добавленный overhead на вызов — один запрос в БД (или ноль при горячем кэше); refresh не чаще, чем раз в ~2 ч на аккаунт; параллельные вызовы одного аккаунта не делают больше одного refresh.
+**Performance Goals**: добавленный overhead на вызов — один SELECT при холодном кэше и ноль при горячем; ни одного исходящего запроса к token-эндпоинту eBay.
 
 **Constraints**: токен-материал не попадает в логи/ответы; UTC-сессия БД; при недоступности БД сервер стартует, но вызовы отвечают внятной ошибкой; `.env`-режим остаётся рабочим фолбэком, когда БД не сконфигурирована.
 
@@ -37,10 +37,10 @@
 | Проверка | Статус |
 |---|---|
 | Минимальный дифф, без новых архитектурных слоёв сверх необходимого | PASS — один новый модуль `src/accounts/`, БД-слой без ORM |
-| Не менять чужую БД (ebay_messaging) | PASS — только чтение справочников + три колонки `ebay_tokens` |
+| Не менять чужую БД (ebay_messaging) | PASS — БД-слой не содержит ни одного INSERT/UPDATE |
 | Не ломать существующих пользователей `.env` | PASS — фолбэк-режим (FR-014) |
 | Секреты не логируются | PASS — маскирование в существующем logger + маска в статусах |
-| Покрытие тестами критичных путей | PASS — crypto-паритет, каскад токена, reauth, маршрутизация |
+| Покрытие тестами критичных путей | PASS — каскад токена, read-only гарантия, reauth, маршрутизация |
 
 ## Project Structure
 
@@ -62,12 +62,12 @@ specs/001-db-accounts/
 ```text
 src/
 ├── accounts/                     # NEW — DB-backed credentials layer
-│   ├── db.ts                     # mysql2 pool, UTC pin, read/update queries
-│   ├── crypto.ts                 # AES-256-GCM decrypt/encrypt (v1 envelope)
+│   ├── db.ts                     # mysql2 pool, UTC pin, SELECT-only queries
 │   ├── redisCache.ts             # ioredis client, ebay:tokens:<slug> keys
-│   ├── tokenProvider.ts          # getAccessToken cascade + single-flight + reauth
+│   ├── tokenProvider.ts          # token cascade: memory → Redis → DB, no minting
 │   ├── registry.ts               # accounts+platforms load, per-account EbayConfig
 │   ├── marketplace.ts            # platform domain/marketplace normalization
+│   ├── config.ts                 # registry from process env
 │   ├── accountTools.ts           # ebay_list_accounts / ebay_account_status / ebay_use_account
 │   └── types.ts                  # AccountInfo, TokenStatusMetadata, AccountAuthError
 ├── auth/
@@ -89,7 +89,7 @@ src/
     └── toolCategories.ts         # MODIFIED — register accountTools
 
 tests/
-├── unit/accounts/                # crypto parity, marketplace normalization, cascade
+├── unit/accounts/                # read-only cascade, marketplace normalization, registry routing
 ├── unit/auth/                    # oauth provider integration
 └── integration/server/           # account routing over stdio and HTTP
 ```

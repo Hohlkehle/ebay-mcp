@@ -6,47 +6,46 @@
 
 **Decision**: `mysql2/promise` с пулом (`connectionLimit: 5`) и prepared statements; UTC-пин `SET time_zone = '+00:00'` на каждой сессии через `pool.on('connection')`.
 
-**Rationale**: та же связка, что в ebay_messaging (mysql2 3.x), значит поведение типов/таймзон совпадает и не нужен ORM ради трёх запросов. Пул мал: у нас read-нагрузка на 5 строк + редкие `UPDATE`.
+**Rationale**: та же связка, что в ebay_messaging (mysql2 3.x), значит поведение типов/таймзон совпадает и не нужен ORM ради двух запросов. Пул мал: read-нагрузка на 5 строк.
 
 **Alternatives**: TypeORM — тянет декораторы, миграции инициализации и конфликт с чужими entity; `knex` — лишняя зависимость; raw `mysql` (callback) — хуже для async/Effect.
 
-**Запросы (полный список)**:
+**Запросы (полный список, только чтение)**:
 - `SELECT a.id, a.slug, a.label, a.status, p.domain, p.marketplace, p.lang FROM accounts a JOIN platforms p ON p.id = a.platform_id ORDER BY a.slug`
 - `SELECT account_id, refresh_token, reauth_failed, access_token, expires_at FROM ebay_tokens`
-- `UPDATE ebay_tokens SET access_token=?, expires_at=?, reauth_failed=0, updated_at=NOW() WHERE account_id=?`
-- `UPDATE ebay_tokens SET access_token=NULL, expires_at=NULL, reauth_failed=1, updated_at=NOW() WHERE account_id=?`
-- `UPDATE ebay_tokens SET refresh_token=? WHERE account_id=?` (только ротация от eBay)
-- `INSERT INTO ebay_tokens (account_id, refresh_token, reauth_failed) VALUES (?,?,0)` (аккаунт есть в `accounts`, строки токена нет — создаём при первом успешном обмене/refresh; иначе маршрут «не подключён» без записи)
+- `SELECT ... FROM ebay_tokens WHERE account_id=? LIMIT 1`
 
-**Obstacle → plan**: таблица `ebay_tokens` NOT NULL только на `refresh_token`; для аккаунта без токена строка не создаётся, пока нет валидного refresh — статус «не подключён».
+Ни INSERT, ни UPDATE: **авторизацию и обновление токенов выполняет ebay_messaging**, MCP-серверу выдаётся пользователь БД с правом SELECT.
 
-## R2. Расшифровка refresh-токена
+**Obstacle → plan**: для аккаунта без строки в `ebay_tokens` статус «не авторизован», вызов даёт 409.
 
-**Decision**: портировать `CryptoService.decrypt` байт-в-байт: `v1:<b64 iv12>:<b64 tag16>:<b64 ct>`, `aes-256-gcm`, ключ `Buffer.from(SECRETS_MASTER_KEY, 'base64')` ровно 32 байта; валидация на старте.
+## R2. Refresh-токены не читаются
 
-**Rationale**: AUTH_REPLICATION §9/§19 — тот же мастер-ключ обязателен, иначе все аккаунты нерасшифруемы.
+**Decision**: `refresh_token` никогда не расшифровывается и не используется. MCP-сервер потребляет готовый `access_token`, который обновил ebay_messaging. `SECRETS_MASTER_KEY` и `EBAY_CLIENT_SECRET` в DB-режиме не нужны.
 
-**Alternatives**: перешифровать при первом чтении — отвергнуто: запись секретов должна остаться за ebay_messaging, и смена ключа сломает его.
+**Rationale**: решение владельца — «авторизацию не трогать». Это снимает с MCP ответственность за refresh/ротацию/шифрование и доступ к самому чувствительному секрету.
+
+**Alternatives**: портировать CryptoService — отвергнуто: требует мастер-ключ и создаёт второй владелец refresh-токена.
 
 ## R3. Получение access-токена
 
-**Decision**: каскад `memory (60s margin) → Redis ebay:tokens:<slug> (60s margin) → DB mirror access_token/expires_at (60s margin) → refresh POST`; результат пишется во все три слоя. Refresh: `POST {base}/identity/v1/oauth2/token`, `Authorization: Basic`, body `grant_type=refresh_token&refresh_token=...`, **без `scope`**.
+**Decision**: каскад `memory (60s margin) → Redis ebay:tokens:<slug> (60s margin) → ebay_tokens.access_token/expires_at (60s margin)`; при промахе — ошибка `reauth` (409), без обращения к eBay.
 
-**Rationale**: AUTH_REPLICATION §7/§11; Redis-ключ и формат `{accessToken, expiresAtMs}` совпадают — оба приложения видят один токен, refresh-шторм исключается.
+**Rationale**: AUTH_REPLICATION §7/§11; Redis-ключ и формат `{accessToken, expiresAtMs}` совпадают, поэтому оба приложения видят один и тот же токен, а MCP не может выпустить лишний.
 
-**Alternatives**: только refresh каждый раз — упираемся в лимит 50 000/сутки и латентность; только память — после рестарта лишний refresh.
+**Alternatives**: refresh внутри MCP — отвергнуто (дублирует ebay_messaging, требует client_secret, конкурирует за лимит token-mint).
 
-## R4. Single-flight и конкурентность
+## R4. Конкурентность и 401
 
-**Decision**: `Map<slug, Promise<string>>` в провайдере; при провале промис удаляется; `invalidate(slug)` чистит все слои (для 401-ретрая).
+**Decision**: провайдер без сети и без мьютексов: параллельные вызовы читают кэш/БД. `invalidate(slug)` чистит память и Redis, чтобы 401-ретрай перечитал БД (ebay_messaging мог уже обновить токен).
 
-**Rationale**: 379 тулзов в MCP могут прийти параллельно; AUTH_REPLICATION требует не более одного refresh на аккаунт.
+**Rationale**: читать одну строку безопасно параллельно; гонок за запись нет, потому что записи нет вовсе.
 
 ## R5. Ошибка «нужна переавторизация»
 
-**Decision**: класс `AccountAuthError` (slug, reason, `kind: 'reauth' | 'unknownAccount' | 'dbUnavailable'`). `invalid_grant` → `markReauth` + `kind:'reauth'`; текст для пользователя: «аккаунт <slug>: требуется переавторизация в ebay_messaging». Маппинг в `formatToolFailure` (`runtime.ts`).
+**Decision**: класс `AccountAuthError` (`kind: 'reauth' | 'unknownAccount' | 'dbUnavailable' | 'ambiguousAccount' | 'tokenEndpoint' | 'config'`). Нет валидного токена → `kind:'reauth'` (409), текст: «нет валидного access-токена, обновление выполняет ebay_messaging». Маппинг в `formatToolFailure` (`runtime.ts`).
 
-**Rationale**: FR-006/FR-007, и существующий `formatToolFailure` уже отдаёт `{error,status,details}` — статус 409 по аналогии с ebay_messaging.
+**Rationale**: FR-005, и существующий `formatToolFailure` уже отдаёт `{error,status,details}` — статус 409 по аналогии с ebay_messaging.
 
 ## R6. Маршрутизация аккаунта по тулзам
 
@@ -71,7 +70,7 @@
 
 ## R8. Per-account конфиг eBay
 
-**Decision**: `getEbayConfigForAccount(account, registry)`: `marketplaceId` из `platform.marketplace` (с нормализацией), `contentLanguage` из `platform.lang` (`fr` → `fr-FR` и т.п.), client_id/secret/риски/подписи — из env. Глобальный `getEbayConfig()` остаётся фолбэком.
+**Decision**: `getEbayConfigForAccount(account, registry)`: `marketplaceId` из `platform.marketplace` (с нормализацией), `contentLanguage` из `platform.lang` (`fr` → `fr-FR` и т.п.), client_id — из env. Глобальный `getEbayConfig()` остаётся фолбэком.
 
 **Normalization**: `EBAY_UK` → `EBAY_GB`; прочие коды уже соответствуют ожидаемым eBay значениям (`EBAY_FR`, `EBAY_DE`, `EBAY_IT`). Mapping `domain → lang` берём из `platform.lang`, не из домена.
 
@@ -92,17 +91,16 @@
 ## R11. Судьба тулзов токенов
 
 **Decision**:
-- Удалить: `ebay_set_user_tokens`, `ebay_set_user_tokens_with_expiry`, `ebay_exchange_authorization_code`, `ebay_get_oauth_url`, `ebay_clear_tokens`, `ebay_display_credentials`, `ebay_validate_token_expiry` (проверка истечения больше не нужна — каскад обновляет сам).
-- Перевести: `ebay_get_token_status` → метаданные из провайдера по slug; `ebay_refresh_access_token` → принудительный `invalidate + get` по slug.
+- Удалить: `ebay_set_user_tokens`, `ebay_set_user_tokens_with_expiry`, `ebay_exchange_authorization_code`, `ebay_get_oauth_url`, `ebay_clear_tokens`, `ebay_display_credentials`, `ebay_validate_token_expiry`.
+- Перевести: `ebay_get_token_status` → метаданные из провайдера по slug; `ebay_refresh_access_token` → `invalidate + get` (перечитать БД, не выпускать токен).
 - Оставить без изменений: `ebay_convert_date_to_timestamp` (не про токены), `ebay_create_signing_key` (подписи, ставим в отдельную семью `signing`, если мешает).
 
-**Rationale**: FR-011; согласовано с решением «запись токенов только через ebay_messaging».
+**Rationale**: FR-011; запись и обновление токенов — только через ebay_messaging.
 
 ## R12. Тесты
 
 **Decision**: юнит-тесты без сети и БД:
-- `crypto.spec` — фикстура конверта, сгенерированная независимым скриптом; неверный ключ → реason-ошибка без конверта; формат/версия.
-- `tokenProvider.spec` — fake Db+Redis: каскад, margin 60s, single-flight (два параллельных вызова → один refresh), `invalid_grant` → флаг, ротация refresh.
+- `tokenProvider.spec` — fake Db+Redis: каскад, margin 60s, отсутствие fetch, отсутствие записи в стор, `dbUnavailable`, статус без токен-материала.
 - `registry.spec` — нормализация `EBAY_UK`, site id, ленивое кэширование api-инстансов.
 - `runtime.spec` — routing по `account`, ошибка при неоднозначности, `ebay_use_account`.
 - `httpTransport.spec` — `X-Ebay-Account` привязан к сессии, чужой аккаунт в последующем запросе не утекает.
@@ -112,6 +110,6 @@
 ## R13. Открытые риски
 
 1. `depotop` и `depotop-fr` делят `ebay.fr` — маршрутизация строго по slug, никогда по домену. ✅ решено в R8/R9.
-2. Если ebay_messaging одновременно обновляет `access_token` — оба значения валидны; последняя запись побеждает. Приемлемо.
-3. Удаление тулзов ломает скилл-подсказки в `src/cli/skills/content.ts` — нужно вычистить упоминания.
-4. `update-notifier`-версия и README описывают `.env`-флоу — обновить README в рамках фичи не обязательно (out of scope), но `.env.example` дополнить переменными БД.
+2. MCP и ebay_messaging читают один и тот же `access_token`; если ebay_messaging обновит его, MCP подхватит новое только после `invalidate` (401-ретрай) или истечения TTL памяти/Redis.
+3. Удаление тулзов ломает скилл-подсказки в `src/cli/skills/content.ts` и `src/cli/setupValidator.ts` — упоминания вычищены.
+4. README описывает `.env`-флоу — обновление README в рамках фичи не обязательно, `.env.example` дополнен переменными БД.

@@ -315,11 +315,17 @@ export class EbayApiClient {
 
   /**
    * Return the credential validation error that would block an authenticated request.
+   *
+   * In DB mode the access token comes pre-minted from the shared account
+   * database, so app credentials are not needed and must not be demanded.
    */
   private accessTokenValidationError(
     method: string,
     url: string,
   ): EbayClientRequestError | undefined {
+    if (this.config.tokenProvider !== undefined) {
+      return;
+    }
     if (!(this.config.clientId && this.config.clientSecret)) {
       return clientRequestError({
         kind: 'missingCredentials',
@@ -553,9 +559,9 @@ export class EbayApiClient {
         const reacquire =
           options.tokenType === 'application'
             ? this.acquireAccessToken(options.tokenType)
-            : this.authClient.invalidateAccessToken().pipe(
-                Effect.flatMap(() => this.authClient.getAccessToken()),
-              );
+            : this.authClient
+                .invalidateAccessToken()
+                .pipe(Effect.flatMap(() => this.authClient.getAccessToken()));
 
         return reacquire.pipe(
           Effect.catchAll((refreshError) => {

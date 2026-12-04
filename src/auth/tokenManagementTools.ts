@@ -40,13 +40,12 @@ const convertDateToTimestampInputSchema = z.object({
 const refreshAccessTokenInputSchema = z.object({});
 
 /**
- * Token status and refresh helpers.
+ * Token status and re-read helpers.
  *
  * Credentials are owned by the shared account database: tools that entered or
  * erased tokens (OAuth URL, code exchange, raw token input, clear, display)
- * were removed on purpose, and re-authorization happens in ebay_messaging.
- * What remains reads metadata or forces a refresh through the account's
- * configured token provider.
+ * were removed on purpose, and authorization (consent + refresh) happens in
+ * ebay_messaging. What remains reads metadata or re-reads the stored token.
  */
 export const tokenManagementEntries: ToolEntry[] = [
   defineTool({
@@ -116,7 +115,7 @@ export const tokenManagementEntries: ToolEntry[] = [
   defineTool({
     name: 'ebay_refresh_access_token',
     description:
-      'Force a fresh access token for the selected account. In account-database mode the cached token is dropped and a new one is minted from the refresh token stored in the shared database; the account must be connected there.',
+      'Re-read the access token for the selected account after dropping the local cache. In account-database mode this does NOT mint a token: ebay_messaging owns refreshing, so the call returns the token currently stored in the shared database, or a "no valid token" error when none has been refreshed yet.',
     inputSchema: refreshAccessTokenInputSchema.shape,
     outputSchema: {
       type: 'object',
@@ -135,7 +134,7 @@ export const tokenManagementEntries: ToolEntry[] = [
         return {
           success: true,
           account: slug,
-          message: 'Access token refreshed from the shared account database',
+          message: 'Access token re-read from the shared account database',
           accessTokenExpiry: status.accessExpiresAt,
           source: status.source,
         };

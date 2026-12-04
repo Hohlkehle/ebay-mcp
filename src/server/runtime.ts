@@ -136,7 +136,8 @@ function formatToolFailure(error: unknown) {
  * configured default / sole account; ambiguity is an error rather than a guess.
  */
 const resolveCallApi = (routing: AccountRouting, args: ToolArgs): EbaySellerApi => {
-  const explicit = typeof args.account === 'string' && args.account !== '' ? args.account : undefined;
+  const explicit =
+    typeof args.account === 'string' && args.account !== '' ? args.account : undefined;
   const slug = routing.registry.resolveDefaultSlug(explicit ?? routing.session.getDefaultSlug());
   return routing.registry.apiFor(slug);
 };
@@ -238,10 +239,7 @@ const registerAccountTools = (
         return await Effect.runPromise(
           Effect.tryPromise({
             try: async () =>
-              tool.handler(
-                { registry: routing.registry, session: routing.session },
-                args,
-              ),
+              tool.handler({ registry: routing.registry, session: routing.session }, args),
             catch: (error) => error,
           }).pipe(
             Effect.map((output) => formatToolSuccess(output)),
@@ -281,9 +279,7 @@ export const createEbayMcpRuntime = (options: EbayMcpRuntimeOptions = {}): EbayM
   // single-account `.env` flow and tests unchanged.
   const fallbackApi = options.api ?? new EbaySellerApi(getEbayConfig());
   const routing = options.accounts;
-  const getApi = routing
-    ? (args: ToolArgs) => resolveCallApi(routing, args)
-    : () => fallbackApi;
+  const getApi = routing ? (args: ToolArgs) => resolveCallApi(routing, args) : () => fallbackApi;
   const serverInfo = options.serverConfig ?? mcpConfig;
   const mode = resolveToolGatingMode();
 

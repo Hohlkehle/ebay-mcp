@@ -299,7 +299,10 @@ export class TradingApiClient {
     const requestTag = `${callName}Request`;
     const responseTag = `${callName}Response`;
     const path = buildTradingPath(tradingClient.baseUrl);
-    const headers = buildTradingHeaders(callName, tradingClient.restClient.getConfig().tradingSiteId);
+    const headers = buildTradingHeaders(
+      callName,
+      tradingClient.restClient.getConfig().tradingSiteId,
+    );
     const xmlBody = buildTradingXmlBody(tradingClient.builder, requestTag, params);
 
     apiLogger.debug(`Trading API ${callName}`, { xmlBody });

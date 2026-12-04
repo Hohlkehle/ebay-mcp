@@ -93,7 +93,7 @@
 | Тулз | Новое поведение |
 |---|---|
 | `ebay_get_token_status` | `AccountTokenStatus` по slug (дефолт, если не задан) |
-| `ebay_refresh_access_token` | принудительный `invalidate(slug)` + новый access; вход `{ account? }` |
+| `ebay_refresh_access_token` | `invalidate(slug)` + перечитать токен из БД (не выпускает новый); вход `{ account? }` |
 
 ## C5. HTTP-транспорт
 
@@ -108,7 +108,7 @@
 
 | Ситуация | `status` |
 |---|---|
-| нужна переавторизация | 409 |
+| нет валидного access-токена / нужна переавторизация | 409 |
 | неизвестный slug | 404 |
 | БД недоступна | 503 |
 | неоднозначный выбор аккаунта | 400 |
@@ -123,11 +123,9 @@ DB_PORT=3306
 DB_USER=...
 DB_PASSWORD=...
 DB_NAME=ebay_messaging
-SECRETS_MASTER_KEY=<base64 32 bytes>
-EBAY_CLIENT_ID=...
-EBAY_CLIENT_SECRET=...
-EBAY_ENVIRONMENT=production
 ```
+
+Пользователю БД достаточно права **SELECT** на `accounts`, `platforms`, `ebay_tokens`: MCP-сервер ничего не пишет, а авторизацию и refresh выполняет ebay_messaging. `SECRETS_MASTER_KEY` и `EBAY_CLIENT_SECRET` в DB-режиме не нужны.
 
 Опциональные:
 
@@ -137,20 +135,20 @@ REDIS_PORT=6379
 REDIS_PASSWORD=
 REDIS_DB=0
 EBAY_MCP_DEFAULT_ACCOUNT=depotop
+EBAY_ENVIRONMENT=production  # market-профиль уже берётся из платформы аккаунта
 ```
 
 Правила:
-- Если `DB_HOST` ИЛИ `DB_NAME` пусты — сервер работает в `.env`-режиме (как сейчас) и предупреждает в логе.
-- Если DB-режим, но нет `SECRETS_MASTER_KEY` или он не 32 байта — старт с ошибкой.
+- Если `DB_HOST` ИЛИ `DB_NAME` пусты — сервер работает в `.env`-режиме (как сейчас).
 - `.env`-режим не требует БД и ни одной новой переменной.
 
 ## C7. Ошибки (внутренний контракт)
 
 ```ts
-new AccountAuthError({ kind: 'reauth', slug, message: 'требуется переавторизация в ebay_messaging' })
-new AccountAuthError({ kind: 'unknownAccount', slug, message, knownSlugs })
-new AccountAuthError({ kind: 'dbUnavailable', message })
-new AccountAuthError({ kind: 'missingKey', message })
+new AccountAuthError('reauth', 'у аккаунта нет валидного access-токена; обновление выполняет ebay_messaging', { slug })
+new AccountAuthError('unknownAccount', message, { slug, knownSlugs })
+new AccountAuthError('dbUnavailable', message, { cause })
+new AccountAuthError('ambiguousAccount', message, { knownSlugs })
+new AccountAuthError('tokenEndpoint', message, { slug })   // зарезервировано
+new AccountAuthError('config', message)                    // зарезервировано
 ```
-
-`kind:'reauth'` в `ebayApiClient` не ретраится (401-ретрай пропускается для этого класса).
