@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { validateEnvironmentConfig } from '@/shared/environment.js';
-import { createEbayMcpRuntime, type EbayMcpRuntime } from '@/server/runtime.js';
+import {
+  createAccountSession,
+  createEbayMcpRuntime,
+  type EbayMcpRuntime,
+} from '@/server/runtime.js';
+import { createAccountRegistryFromEnv } from '@/accounts/config.js';
 import { runDiagnostics } from '@/cli/diagnostics.js';
 import { runSetup } from '@/cli/setup.js';
 import { runSkillsWizard } from '@/cli/skills.js';
@@ -51,24 +56,39 @@ if (args.includes('diagnose')) {
  * Provides access to eBay APIs through Model Context Protocol
  */
 class EbayMcpServer {
-  private runtime: EbayMcpRuntime;
+  private runtime: EbayMcpRuntime | undefined;
 
   constructor() {
-    this.runtime = createEbayMcpRuntime({ logToolExecution: true });
     this.setupErrorHandling();
   }
 
   /**
-   * Initialize the API (load tokens from storage)
+   * Build the runtime: DB mode when the account database is configured, the
+   * single-account `.env` flow otherwise.
+   */
+  private async build(): Promise<void> {
+    const registry = await createAccountRegistryFromEnv();
+    this.runtime = createEbayMcpRuntime(
+      registry === undefined
+        ? { logToolExecution: true }
+        : {
+            logToolExecution: true,
+            accounts: { registry, session: createAccountSession() },
+          },
+    );
+  }
+
+  /**
+   * Initialize the API (load tokens from storage; no-op per account in DB mode)
    */
   private async initialize(): Promise<void> {
-    await this.runtime.initializeApi();
+    await this.runtime?.initializeApi();
   }
 
   private setupErrorHandling(): void {
     process.on('SIGINT', async () => {
       serverLogger.info('Received SIGINT, shutting down...');
-      await this.runtime.server.close();
+      await this.runtime?.server.close();
       process.exit(0);
     });
   }
@@ -107,9 +127,12 @@ class EbayMcpServer {
       process.exit(1);
     }
 
-    // Initialize API (load tokens from storage)
     serverLogger.info('Initializing API client');
+    await this.build();
     await this.initialize();
+    if (this.runtime === undefined) {
+      throw new Error('MCP runtime was not created');
+    }
 
     // Log log file locations if file logging is enabled
     if (isFileLoggingEnabled()) {

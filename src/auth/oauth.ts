@@ -89,6 +89,19 @@ export class EbayOAuthClient {
     private credentialStore: CredentialStore = new DotEnvCredentialStore(),
   ) {}
 
+  /** DB-mode: access tokens come from the shared account database, nothing is written to `.env`. */
+  private get dbMode() {
+    return this.config.tokenProvider !== undefined && this.config.accountSlug !== undefined;
+  }
+
+  /** The account slug this client authenticates as, in DB mode. */
+  private get accountSlug(): string {
+    if (this.config.accountSlug === undefined) {
+      throw new Error('DB credentials mode requires an account slug');
+    }
+    return this.config.accountSlug;
+  }
+
   /**
    * Execute an OAuth token endpoint request and map HTTP failures once.
    */
@@ -122,6 +135,10 @@ export class EbayOAuthClient {
    */
   initialize = (): Effect.Effect<void> =>
     Effect.gen(this, function* () {
+      if (this.dbMode) {
+        // Tokens are minted lazily from the shared DB; nothing to load or refresh up front.
+        return;
+      }
       const configRefreshToken = this.config.refreshToken;
       const configAccessToken = this.config.accessToken ?? '';
       const configAppToken = this.config.appAccessToken ?? '';
@@ -209,6 +226,20 @@ export class EbayOAuthClient {
    */
   getAccessToken = (): Effect.Effect<string, EbayOAuthError> =>
     Effect.gen(this, function* () {
+      if (this.dbMode && this.config.tokenProvider !== undefined) {
+        const provider = this.config.tokenProvider;
+        const accountSlug = this.accountSlug;
+        return yield* Effect.tryPromise({
+          try: () => provider.getAccessToken(accountSlug),
+          catch: (cause) =>
+            new EbayOAuthError({
+              operation: 'getAccessToken',
+              message: getErrorMessage(cause, String(cause)),
+              cause,
+            }),
+        });
+      }
+
       // Try to use user token first
       if (this.userTokens) {
         // Check if access token is still valid
@@ -261,6 +292,20 @@ export class EbayOAuthClient {
 
       return yield* this.getOrRefreshAppAccessToken();
     });
+
+  /** Drop any cached access token before the 401 retry (DB mode only; no-op otherwise). */
+  invalidateAccessToken = (): Effect.Effect<void> =>
+    this.dbMode && this.config.tokenProvider !== undefined
+      ? Effect.tryPromise({
+          try: () => this.config.tokenProvider!.invalidate(this.accountSlug),
+          catch: (cause) =>
+            new EbayOAuthError({
+              operation: 'getAccessToken',
+              message: getErrorMessage(cause, String(cause)),
+              cause,
+            }),
+        }).pipe(Effect.ignore)
+      : Effect.void;
 
   /**
    * Set user access token and refresh token.

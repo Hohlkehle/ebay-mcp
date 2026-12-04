@@ -194,7 +194,7 @@ interface RequestFailureContext {
 const tokenFailureRemediation = (tokenType: EbayTokenType | undefined): string =>
   tokenType === 'application'
     ? 'This endpoint requires an application access token minted from client credentials, which a user token cannot supply. Check EBAY_CLIENT_ID and EBAY_CLIENT_SECRET.'
-    : 'Please use the ebay_set_user_tokens_with_expiry tool to provide valid tokens.';
+    : 'Check that the account is connected in ebay_messaging and its refresh token is still valid.';
 
 /**
  * Base client for making eBay API requests.
@@ -548,7 +548,16 @@ export class EbayApiClient {
       if (!state.authRetried) {
         apiLogger.warn('Authentication error (401). Attempting to refresh the access token...');
 
-        return this.acquireAccessToken(options.tokenType).pipe(
+        // Only a user token can be re-minted from the DB; an application token is
+        // re-acquired through client credentials as before.
+        const reacquire =
+          options.tokenType === 'application'
+            ? this.acquireAccessToken(options.tokenType)
+            : this.authClient.invalidateAccessToken().pipe(
+                Effect.flatMap(() => this.authClient.getAccessToken()),
+              );
+
+        return reacquire.pipe(
           Effect.catchAll((refreshError) => {
             const reason = getErrorMessage(refreshError);
             apiLogger.error('Failed to refresh token', { error: reason });

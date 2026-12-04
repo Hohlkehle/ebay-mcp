@@ -5,8 +5,8 @@ import { TOOL_FAMILY_KEYS } from '@/shared/toolFamilies.js';
 describe('createToolCatalog', () => {
   const catalog = createToolCatalog();
 
-  it('lists 379 tools in 18 families', () => {
-    expect(catalog.toolCount).toBe(379);
+  it('lists 372 tools in 18 families', () => {
+    expect(catalog.toolCount).toBe(372);
     expect(catalog.familyCount).toBe(18);
     expect(catalog.families).toHaveLength(18);
   });

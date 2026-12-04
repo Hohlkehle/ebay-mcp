@@ -16,6 +16,7 @@ const mockOAuthClient = {
   initialize: vi.fn(),
   getTokenInfo: vi.fn(),
   isAuthenticated: vi.fn(),
+  invalidateAccessToken: vi.fn(),
 };
 
 vi.mock('@/auth/oauth.js', () => ({
@@ -54,6 +55,7 @@ describe('EbayApiClient Unit Tests', () => {
     mockOAuthClient.getOrRefreshAppAccessToken.mockReturnValue(Effect.succeed('mock_app_token'));
     mockOAuthClient.initialize.mockReturnValue(Effect.succeed(undefined));
     mockOAuthClient.setUserTokens.mockReturnValue(Effect.succeed(undefined));
+    mockOAuthClient.invalidateAccessToken.mockReturnValue(Effect.void);
     mockOAuthClient.isAuthenticated.mockReturnValue(true);
     mockOAuthClient.getTokenInfo.mockReturnValue({
       hasUserTokens: true,
@@ -584,7 +586,7 @@ describe('EbayApiClient Unit Tests', () => {
         .reply(401, { errors: [{ message: 'Invalid access token' }] });
 
       await expect(apiClient.get('/sell/inventory/v1/test')).rejects.toThrow(
-        /ebay_set_user_tokens_with_expiry/,
+        /connected in ebay_messaging/,
       );
 
       apiErrorSpy.mockRestore();

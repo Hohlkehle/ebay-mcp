@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>A local MCP server that gives AI assistants 379 tools for the eBay Sell, Commerce and Developer APIs, running with your own keys.</strong>
+  <strong>A local MCP server that gives AI assistants 372 tools for the eBay Sell, Commerce and Developer APIs, running with your own keys.</strong>
 </p>
 
 <p align="center"><sub>Unofficial open-source project. Not affiliated with, authorized or endorsed by eBay Inc.</sub></p>
@@ -13,7 +13,7 @@
   <a href="https://www.npmjs.com/package/ebay-mcp"><img src="https://img.shields.io/npm/dm/ebay-mcp?logo=npm&color=cb3837" alt="npm downloads per month" /></a>
   <a href="https://github.com/YosefHayim/ebay-mcp/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/YosefHayim/ebay-mcp/ci.yml?branch=main&logo=github&label=CI" alt="CI status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/npm/l/ebay-mcp?color=blue" alt="MIT license" /></a>
-  <img src="https://img.shields.io/badge/tools-379-8957e5?logo=ebay&logoColor=white" alt="379 eBay API tools" />
+  <img src="https://img.shields.io/badge/tools-372-8957e5?logo=ebay&logoColor=white" alt="372 eBay API tools" />
 </p>
 
 <p align="center">
@@ -150,7 +150,7 @@ Each family below is a valid `EBAY_MCP_TOOLS` value. The table is generated from
 | Family (`EBAY_MCP_TOOLS` key) | Title | Tools | Example tool |
 | --- | --- | --- | --- |
 | `connector` | Connector | 2 | `search` |
-| `token-management` | Token Management | 10 | `ebay_get_oauth_url` |
+| `token-management` | Token Management | 3 | `ebay_get_token_status` |
 | `account` | Account | 51 | `ebay_get_custom_policies` |
 | `finances` | Finances | 11 | `ebay_get_order_earnings` |
 | `inventory` | Inventory | 49 | `ebay_get_document` |

@@ -339,6 +339,60 @@ export const getEbayConfig = (): EbayConfig => {
   };
 };
 
+/** Database settings for the shared ebay_messaging account tables. */
+export interface DbSettings {
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly password: string;
+  readonly database: string;
+}
+
+/** Redis settings for the shared `ebay:tokens:<slug>` cache. */
+export interface RedisSettings {
+  readonly host: string;
+  readonly port: number;
+  readonly password: string;
+  readonly db: number;
+}
+
+/**
+ * Whether this process runs against the shared account database.
+ *
+ * DB mode is opt-in through `DB_HOST` + `DB_NAME`; with them unset the server
+ * keeps its original single-account `.env` credential flow.
+ */
+export const isAccountDbMode = (): boolean =>
+  (process.env.DB_HOST ?? '').trim() !== '' && (process.env.DB_NAME ?? '').trim() !== '';
+
+/** Parse the account database settings; only call in DB mode. */
+export const getDbSettings = (): DbSettings => ({
+  host: (process.env.DB_HOST ?? '').trim(),
+  port: Number(process.env.DB_PORT ?? '3306') || 3306,
+  user: process.env.DB_USER ?? '',
+  password: process.env.DB_PASSWORD ?? '',
+  database: (process.env.DB_NAME ?? '').trim(),
+});
+
+/** Parse the optional Redis cache settings. Absent `REDIS_HOST` disables the cache. */
+export const getRedisSettings = (): RedisSettings | undefined => {
+  const host = (process.env.REDIS_HOST ?? '').trim();
+  if (host === '') {
+    return undefined;
+  }
+  return {
+    host,
+    port: Number(process.env.REDIS_PORT ?? '6379') || 6379,
+    password: process.env.REDIS_PASSWORD ?? '',
+    db: Number(process.env.REDIS_DB ?? '0') || 0,
+  };
+};
+
+/** Slug used as the default when a call does not name an account. */
+export const getDefaultAccountSlug = (): string | undefined =>
+  (process.env.EBAY_MCP_DEFAULT_ACCOUNT ?? '').trim() || undefined;
+
+
 /**
  * Trading API site IDs for each REST marketplace ID.
  *

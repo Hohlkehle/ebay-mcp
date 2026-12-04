@@ -9,31 +9,6 @@ type TextContentToolResult = {
   content: Array<{ text: string }>;
 };
 
-type OAuthUrlToolResult = {
-  redirectUri: string;
-};
-
-type CredentialDisplayResult = {
-  credentials: {
-    clientId: string;
-    clientSecret: string;
-    environment: string;
-    redirectUri: string;
-  };
-  tokens: {
-    refreshToken: string;
-    accessToken: string;
-    appToken: string;
-    accessTokenExpiry?: Record<string, unknown>;
-  };
-  status: {
-    hasUserToken?: boolean;
-    hasAppAccessToken?: boolean;
-    currentTokenType?: string;
-  };
-  scopes?: string[];
-};
-
 type RefreshAccessTokenResult = {
   accessToken: string;
   accessTokenExpiry: Record<string, unknown>;
@@ -328,7 +303,7 @@ describe('Tools Layer', () => {
       const toolNames = tools.map((tool) => tool.name);
 
       // Check for tools from each category
-      expect(toolNames).toContain('ebay_get_oauth_url'); // tokenManagementTools
+      expect(toolNames).toContain('ebay_get_token_status'); // tokenManagementTools
       expect(toolNames).toContain('ebay_get_custom_policies'); // accountTools
       expect(toolNames).toContain('ebay_get_inventory_items'); // inventoryTools
       expect(toolNames).toContain('ebay_get_orders'); // fulfillmentTools
@@ -388,57 +363,6 @@ describe('Tools Layer', () => {
   });
 
   describe('executeTool - OAuth Tools', () => {
-    it('generate OAuth URL', async () => {
-      const oauthUrlResult = await executeTool(mockApi, 'ebay_get_oauth_url', {
-        redirectUri: 'https://test.com/callback',
-      });
-
-      expect(oauthUrlResult).toHaveProperty('authorizationUrl');
-      expect(oauthUrlResult).toHaveProperty('redirectUri');
-      expect(oauthUrlResult).toHaveProperty('instructions');
-      expect((oauthUrlResult as OAuthUrlToolResult).redirectUri).toBe('https://test.com/callback');
-    });
-
-    it('throw error when client ID missing', async () => {
-      mockConfig = { ...mockConfig, clientId: '' };
-
-      await expect(executeTool(mockApi, 'ebay_get_oauth_url', {})).rejects.toThrow(
-        'EBAY_CLIENT_ID environment variable is required',
-      );
-    });
-
-    it('throw error when redirect URI missing', async () => {
-      mockConfig = { ...mockConfig, redirectUri: undefined };
-
-      await expect(executeTool(mockApi, 'ebay_get_oauth_url', {})).rejects.toThrow(
-        'Redirect URI is required',
-      );
-    });
-
-    it('set user tokens', async () => {
-      vi.mocked(mockApi.setUserTokens).mockReturnValue(Effect.succeed(undefined));
-      vi.mocked(mockApi.getTokenInfo).mockReturnValue({
-        hasUserToken: true,
-        hasAppAccessToken: false,
-        accessTokenExpired: false,
-        refreshTokenExpired: false,
-      });
-
-      const setTokensResult = await executeTool(mockApi, 'ebay_set_user_tokens', {
-        accessToken: 'test-access-token',
-        refreshToken: 'test-refresh-token',
-      });
-
-      expect(mockApi.setUserTokens).toHaveBeenCalledWith('test-access-token', 'test-refresh-token');
-      expect(setTokensResult).toHaveProperty('success', true);
-      expect(setTokensResult).toHaveProperty('message');
-    });
-
-    it('throw error when tokens missing', async () => {
-      // Missing required fields are now rejected by input-schema validation.
-      await expect(executeTool(mockApi, 'ebay_set_user_tokens', {})).rejects.toThrow();
-    });
-
     it('get token status', async () => {
       const tokenStatus = await executeTool(mockApi, 'ebay_get_token_status', {});
 
@@ -446,110 +370,6 @@ describe('Tools Layer', () => {
       expect(tokenStatus).toHaveProperty('hasAppAccessToken');
       expect(tokenStatus).toHaveProperty('authenticated');
       expect(tokenStatus).toHaveProperty('currentTokenType');
-    });
-
-    it('clear tokens', async () => {
-      const mockClearTokens = vi.fn();
-      vi.mocked(mockApi.getAuthClient().getOAuthClient().clearAllTokens).mockImplementation(
-        mockClearTokens,
-      );
-
-      const clearTokensResult = await executeTool(mockApi, 'ebay_clear_tokens', {});
-
-      expect(mockClearTokens).toHaveBeenCalled();
-      expect(clearTokensResult).toHaveProperty('success', true);
-    });
-
-    it('display credentials and token information', async () => {
-      mockConfig = {
-        ...mockConfig,
-        clientId: 'test-client-id-123',
-        clientSecret: 'test-secret-456',
-        redirectUri: 'https://test.com/callback',
-        refreshToken: 'test-refresh-token-789',
-      };
-
-      // Mock the OAuth client with internal tokens
-      const mockAuthClient = mockApi.getAuthClient().getOAuthClient();
-      vi.mocked(mockAuthClient.getUserTokens).mockReturnValue({
-        userAccessToken: 'test-access-token-abc123',
-        refreshToken: 'test-refresh-token-def456',
-        userAccessTokenExpiry: Date.now() + 3_600_000, // 1 hour from now
-        userRefreshTokenExpiry: Date.now() + 18 * 30 * 24 * 60 * 60 * 1000, // 18 months
-        scope: 'https://api.ebay.com/oauth/api_scope/sell.inventory',
-      });
-      vi.mocked(mockAuthClient.getCachedAppAccessToken).mockReturnValue('test-app-token-xyz');
-      vi.mocked(mockAuthClient.getCachedAppAccessTokenExpiry).mockReturnValue(
-        Date.now() + 7_200_000,
-      ); // 2 hours
-
-      vi.mocked(mockApi.getTokenInfo).mockReturnValue({
-        hasUserToken: true,
-        hasAppAccessToken: true,
-        accessTokenExpired: false,
-        refreshTokenExpired: false,
-      });
-
-      const credentialsOutput = await executeTool(mockApi, 'ebay_display_credentials', {});
-
-      // Verify result structure
-      expect(credentialsOutput).toHaveProperty('credentials');
-      expect(credentialsOutput).toHaveProperty('tokens');
-      expect(credentialsOutput).toHaveProperty('status');
-      expect(credentialsOutput).toHaveProperty('scopes');
-
-      const credentialDisplay = credentialsOutput as CredentialDisplayResult;
-
-      // Check credentials are masked
-      expect(credentialDisplay.credentials.clientId).toContain('...');
-      expect(credentialDisplay.credentials.clientSecret).toBe('****** (set)');
-      expect(credentialDisplay.credentials.environment).toBe('sandbox');
-      expect(credentialDisplay.credentials.redirectUri).toBe('https://test.com/callback');
-
-      // Check tokens are masked
-      expect(credentialDisplay.tokens.refreshToken).toContain('...');
-      expect(credentialDisplay.tokens.accessToken).toContain('...');
-      expect(credentialDisplay.tokens.appToken).toContain('...');
-
-      // Check expiry information exists
-      expect(credentialDisplay.tokens.accessTokenExpiry).toHaveProperty('timestamp');
-      expect(credentialDisplay.tokens.accessTokenExpiry).toHaveProperty('date');
-      expect(credentialDisplay.tokens.accessTokenExpiry).toHaveProperty('expired');
-
-      // Check status
-      expect(credentialDisplay.status.hasUserToken).toBe(true);
-      expect(credentialDisplay.status.hasAppAccessToken).toBe(true);
-
-      // Check scopes
-      expect(credentialDisplay.scopes).toEqual([
-        'https://api.ebay.com/oauth/api_scope/sell.inventory',
-      ]);
-    });
-
-    it('display credentials when tokens are not set', async () => {
-      mockConfig = { ...mockConfig, refreshToken: undefined };
-
-      // Mock the OAuth client with no tokens
-      const mockAuthClient = mockApi.getAuthClient().getOAuthClient();
-      vi.mocked(mockAuthClient.getUserTokens).mockReturnValue(null);
-      vi.mocked(mockAuthClient.getCachedAppAccessToken).mockReturnValue(null);
-
-      vi.mocked(mockApi.getTokenInfo).mockReturnValue({
-        hasUserToken: false,
-        hasAppAccessToken: false,
-        accessTokenExpired: true,
-        refreshTokenExpired: true,
-      });
-
-      const credentialsOutput = await executeTool(mockApi, 'ebay_display_credentials', {});
-
-      const credentialDisplay = credentialsOutput as CredentialDisplayResult;
-
-      // Check that missing tokens are indicated
-      expect(credentialDisplay.tokens.refreshToken).toBe('Not set (in .env)');
-      expect(credentialDisplay.tokens.accessToken).toBe('Not available');
-      expect(credentialDisplay.tokens.appToken).toBe('Not cached');
-      expect(credentialDisplay.status.currentTokenType).toBe('none');
     });
 
     it('refresh access token successfully', async () => {
@@ -618,100 +438,6 @@ describe('Tools Layer', () => {
       await expect(executeTool(mockApi, 'ebay_refresh_access_token', {})).rejects.toThrow(
         'Failed to refresh access token: Refresh token expired or invalid',
       );
-    });
-
-    it('exchange authorization code for tokens successfully', async () => {
-      const mockTokenData = {
-        access_token: 'v^1.1#i^1#p^3#r^1#I^3#f^0#t^Ul4xMF8xOkFBQUFBQUFBQUFBPT0',
-        refresh_token: 'v^1.1#i^1#p^3#r^1#I^3#f^0#t^Ul4xMF8xOkFBQUFBQUFBQUFBPT0=REFRESH',
-        expires_in: 7200,
-        refresh_token_expires_in: 47_304_000,
-        token_type: 'User Access Token',
-        scope: 'https://api.ebay.com/oauth/api_scope/sell.inventory',
-      };
-
-      const mockExchangeCode = vi.fn().mockReturnValue(Effect.succeed(mockTokenData));
-      const mockAuthClient = mockApi.getAuthClient().getOAuthClient();
-      vi.mocked(mockAuthClient).exchangeCodeForToken = mockExchangeCode;
-
-      const exchangeOutput = await executeTool(mockApi, 'ebay_exchange_authorization_code', {
-        code: 'v^1.1#i^1#p^3#r^1#f^0#I^3#t^H4sIAAAAAA',
-      });
-
-      expect(mockExchangeCode).toHaveBeenCalledWith('v^1.1#i^1#p^3#r^1#f^0#I^3#t^H4sIAAAAAA');
-      expect(exchangeOutput).toHaveProperty('success', true);
-      expect(exchangeOutput).toHaveProperty('message');
-      expect(exchangeOutput).toHaveProperty('tokenData');
-      expect(exchangeOutput).toHaveProperty('note');
-
-      const exchangeResult = exchangeOutput as Record<string, unknown>;
-      const tokenData = exchangeResult.tokenData as Record<string, unknown>;
-      expect(tokenData.accessToken).toContain('...');
-      expect(tokenData.refreshToken).toContain('...');
-      expect(tokenData.expiresIn).toBe(7200);
-      expect(tokenData.refreshTokenExpiresIn).toBe(47_304_000);
-      expect(tokenData.tokenType).toBe('User Access Token');
-    });
-
-    it('throw error when authorization code is missing', async () => {
-      // A missing or empty code is now rejected by input-schema validation.
-      await expect(executeTool(mockApi, 'ebay_exchange_authorization_code', {})).rejects.toThrow();
-
-      await expect(
-        executeTool(mockApi, 'ebay_exchange_authorization_code', { code: '' }),
-      ).rejects.toThrow();
-    });
-
-    it('URL-decode authorization code when it contains encoded characters', async () => {
-      const mockTokenData = {
-        access_token: 'v^1.1#i^1#p^3#r^1#I^3#f^0#t^Ul4xMF8xOkFBQUFBQUFBQUFBPT0',
-        refresh_token: 'v^1.1#i^1#p^3#r^1#I^3#f^0#t^Ul4xMF8xOkFBQUFBQUFBQUFBPT0=REFRESH',
-        expires_in: 7200,
-        refresh_token_expires_in: 47_304_000,
-        token_type: 'User Access Token',
-        scope: 'https://api.ebay.com/oauth/api_scope/sell.inventory',
-      };
-
-      const mockExchangeCode = vi.fn().mockReturnValue(Effect.succeed(mockTokenData));
-      const mockAuthClient = mockApi.getAuthClient().getOAuthClient();
-      vi.mocked(mockAuthClient).exchangeCodeForToken = mockExchangeCode;
-
-      // URL-encoded code (contains %5E for ^)
-      const urlEncodedCode = 'v%5E1.1%23i%5E1%23p%5E3%23r%5E1';
-      const decodedCode = 'v^1.1#i^1#p^3#r^1';
-
-      await executeTool(mockApi, 'ebay_exchange_authorization_code', {
-        code: urlEncodedCode,
-      });
-
-      // Should be called with decoded code
-      expect(mockExchangeCode).toHaveBeenCalledWith(decodedCode);
-    });
-
-    it('handle exchange code errors', async () => {
-      const mockExchangeCode = vi
-        .fn()
-        .mockReturnValue(Effect.fail(new Error('Invalid authorization code')));
-      const mockAuthClient = mockApi.getAuthClient().getOAuthClient();
-      vi.mocked(mockAuthClient).exchangeCodeForToken = mockExchangeCode;
-
-      await expect(
-        executeTool(mockApi, 'ebay_exchange_authorization_code', {
-          code: 'invalid-code',
-        }),
-      ).rejects.toThrow('Failed to exchange authorization code: Invalid authorization code');
-    });
-
-    it('handle non-Error objects in exchange code errors', async () => {
-      const mockExchangeCode = vi.fn().mockReturnValue(Effect.fail('String error message'));
-      const mockAuthClient = mockApi.getAuthClient().getOAuthClient();
-      vi.mocked(mockAuthClient).exchangeCodeForToken = mockExchangeCode;
-
-      await expect(
-        executeTool(mockApi, 'ebay_exchange_authorization_code', {
-          code: 'some-code',
-        }),
-      ).rejects.toThrow('Failed to exchange authorization code: String error message');
     });
   });
 

@@ -366,7 +366,7 @@ export const displayRecommendations = (summary: ValidationSummary): void => {
   if (!hasUserTokens) {
     writeCliLine(chalk.yellow('  ⚠️  User tokens not configured'));
     writeCliLine(chalk.gray('     • You can only use app token for limited API access'));
-    writeCliLine(chalk.gray('     • To enable full API access, use the ebay_get_oauth_url tool'));
+    writeCliLine(chalk.gray('     • To enable full API access, connect the account in ebay_messaging (shared DB) or set EBAY_USER_REFRESH_TOKEN'));
     writeCliLine(
       chalk.gray('     • Then save your refresh token to EBAY_USER_REFRESH_TOKEN in .env\n'),
     );

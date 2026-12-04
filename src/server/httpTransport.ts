@@ -10,6 +10,11 @@ import { fileURLToPath } from 'url';
 import { createBearerAuthMiddleware } from '@/auth/oauthMiddleware.js';
 import { createMetadataRouter, getProtectedResourceMetadataUrl } from '@/auth/oauthMetadata.js';
 import { TokenVerifier } from '@/auth/tokenVerifier.js';
+import { createAccountRegistryFromEnv } from '@/accounts/config.js';
+import { AccountAuthError } from '@/accounts/types.js';
+import type { AccountRegistry } from '@/accounts/registry.js';
+import { createAccountSession } from '@/server/runtime.js';
+import type { AccountSession } from '@/accounts/accountTools.js';
 import { getDefaultScopes, getEbayConfig } from '@/shared/environment.js';
 import { createEbayMcpRuntime } from '@/server/runtime.js';
 import type { EbayConfig } from '@/shared/ebay.js';
@@ -161,9 +166,13 @@ function createServerConfig(serverUrl: string): Implementation {
   };
 }
 
-async function createMcpServer(serverUrl: string): Promise<McpServer> {
+async function createMcpServer(
+  serverUrl: string,
+  accounts?: { registry: AccountRegistry; session: AccountSession },
+): Promise<McpServer> {
   const runtime = createEbayMcpRuntime({
     serverConfig: createServerConfig(serverUrl),
+    ...(accounts === undefined ? {} : { accounts }),
   });
 
   const initialized = await Effect.runPromise(
@@ -276,6 +285,8 @@ export const createHttpMcpApp = async (
   const app = express();
   const serverUrl = getHttpServerUrl(config);
   const ebayConfig = config.ebayConfig ?? getEbayConfig();
+  // DB mode: one registry for the process, one default account per MCP session.
+  const accountRegistry = await createAccountRegistryFromEnv();
 
   app.use(
     cors({
@@ -311,6 +322,36 @@ export const createHttpMcpApp = async (
   const authMiddleware = await createAuthMiddleware(config, serverUrl);
   const transports = new Map<string, StreamableHTTPServerTransport>();
 
+  /**
+   * Resolve the account a new MCP session is pinned to.
+   *
+   * `X-Ebay-Account` on the initialize request wins; otherwise the session
+   * starts without a default and calls must name an account (or use
+   * ebay_use_account). An unknown slug fails the initialize with 400 instead of
+   * silently routing elsewhere.
+   */
+  const sessionAccountSlug = (request: Request): string | undefined => {
+    const header = request.headers['x-ebay-account'];
+    const slug = typeof header === 'string' ? header.trim() : '';
+    if (slug === '') {
+      return undefined;
+    }
+    if (accountRegistry === undefined) {
+      throw new AccountAuthError(
+        'ambiguousAccount',
+        'X-Ebay-Account was sent but the account database is not configured (DB_HOST/DB_NAME unset).',
+        { slug },
+      );
+    }
+    if (!accountRegistry.has(slug)) {
+      throw new AccountAuthError('unknownAccount', `Unknown account "${slug}".`, {
+        slug,
+        knownSlugs: accountRegistry.slugs(),
+      });
+    }
+    return slug;
+  };
+
   const mcpPostHandler = async (request: Request, response: Response): Promise<void> => {
     const sessionHeader = request.headers['mcp-session-id'];
     const sessionId = typeof sessionHeader === 'string' ? sessionHeader : undefined;
@@ -319,6 +360,21 @@ export const createHttpMcpApp = async (
     if (sessionId && transports.has(sessionId)) {
       transport = transports.get(sessionId)!;
     } else if (!sessionId && isInitializeRequest(request.body)) {
+      let sessionSlug: string | undefined;
+      try {
+        sessionSlug = sessionAccountSlug(request);
+      } catch (error) {
+        if (error instanceof AccountAuthError) {
+          response.status(error.status).json({
+            error: 'unknown_account',
+            error_description: error.message,
+            known_accounts: error.knownSlugs,
+          });
+          return;
+        }
+        throw error;
+      }
+
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (initializedSessionId) => {
@@ -334,7 +390,13 @@ export const createHttpMcpApp = async (
         }
       };
 
-      const server = await createMcpServer(serverUrl);
+      const server =
+        accountRegistry === undefined
+          ? await createMcpServer(serverUrl)
+          : await createMcpServer(serverUrl, {
+              registry: accountRegistry,
+              session: createAccountSession(sessionSlug),
+            });
       await server.connect(transport);
     } else {
       response.status(400).json({

@@ -4,6 +4,27 @@
 
 import type { LocaleEnum } from './ebayEnums.js';
 
+/** Token metadata reported by a provider; never contains token material. */
+export interface TokenProviderStatus {
+  readonly valid: boolean;
+  readonly needsReauth: boolean;
+  readonly accessExpiresAt: string | null;
+  readonly source: 'memory' | 'redis' | 'db' | null;
+}
+
+/**
+ * Access-token source for an account config. Implemented by the DB-backed
+ * provider; kept structural so the auth layer does not depend on `src/accounts`.
+ */
+export interface TokenProvider {
+  /** A valid access token, minting/refreshing one when necessary. */
+  getAccessToken(slug: string): Promise<string>;
+  /** Drop cached copies of the account's access token (used on a 401 retry). */
+  invalidate(slug: string): Promise<void>;
+  /** Token metadata for status tools. */
+  getStatus(slug: string): Promise<TokenProviderStatus>;
+}
+
 /**
  * Runtime configuration required to authenticate eBay API clients.
  */
@@ -18,6 +39,23 @@ export interface EbayConfig {
   accessToken?: string;
   refreshToken?: string;
   appAccessToken?: string;
+  /**
+   * Numeric Trading API site id (`X-EBAY-API-SITEID`). Derived from the
+   * account's marketplace when running against the shared account database;
+   * falls back to `EBAY_MARKETPLACE_ID` / `EBAY_SITE_ID` otherwise.
+   */
+  tradingSiteId?: string;
+  /**
+   * Seller account slug this config belongs to. Set only in DB (multi-account)
+   * mode; absent in the single-account `.env` fallback.
+   */
+  accountSlug?: string;
+  /**
+   * Token source overriding the `.env` credential flow. When present, access
+   * tokens come from the shared account database instead of the credential
+   * file, and nothing is written back to `.env`.
+   */
+  tokenProvider?: TokenProvider;
   /**
    * Overrides eBay's base host for ALL live API traffic — REST, Identity, Trading,
    * and the OAuth token endpoint. When set, every outbound eBay request targets this

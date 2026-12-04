@@ -48,8 +48,8 @@ interface TradingParseContext extends TradingFailureContext {
 
 const buildTradingPath = (baseUrl: string): string => `${baseUrl}${TRADING_ENDPOINT_PATH}`;
 
-const buildTradingHeaders = (callName: string): Record<string, string> => ({
-  'X-EBAY-API-SITEID': getTradingSiteId(),
+const buildTradingHeaders = (callName: string, siteId?: string): Record<string, string> => ({
+  'X-EBAY-API-SITEID': siteId ?? getTradingSiteId(),
   'X-EBAY-API-COMPATIBILITY-LEVEL': COMPAT_LEVEL,
   'X-EBAY-API-CALL-NAME': callName,
   'Content-Type': 'text/xml',
@@ -299,7 +299,7 @@ export class TradingApiClient {
     const requestTag = `${callName}Request`;
     const responseTag = `${callName}Response`;
     const path = buildTradingPath(tradingClient.baseUrl);
-    const headers = buildTradingHeaders(callName);
+    const headers = buildTradingHeaders(callName, tradingClient.restClient.getConfig().tradingSiteId);
     const xmlBody = buildTradingXmlBody(tradingClient.builder, requestTag, params);
 
     apiLogger.debug(`Trading API ${callName}`, { xmlBody });
