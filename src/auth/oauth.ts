@@ -87,7 +87,35 @@ export class EbayOAuthClient {
   constructor(
     private config: EbayConfig,
     private credentialStore: CredentialStore = new DotEnvCredentialStore(),
-  ) {}
+  ) {
+    // An app token persisted by an earlier run (or copied from ebay_messaging):
+    // eBay puts its expiry in the token itself, so trust the copy only when it
+    // still has time left. The periodic refresh below replaces it otherwise.
+    const seeded = (config.appAccessToken ?? '').trim();
+    if (seeded !== '') {
+      const expiresAtMs = this.appTokenExpiryFromJwt(seeded);
+      if (expiresAtMs !== undefined && expiresAtMs > Date.now()) {
+        this.appAccessToken = seeded;
+        this.appAccessTokenExpiry = expiresAtMs;
+      }
+    }
+  }
+
+  /** Read `exp` out of the (unsigned-for-us) eBay app-token JWT, or undefined. */
+  private appTokenExpiryFromJwt(token: string): number | undefined {
+    const payload = token.split('.')[1];
+    if (payload === undefined) {
+      return;
+    }
+    try {
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        exp?: number;
+      };
+      return typeof decoded.exp === 'number' ? decoded.exp * 1000 : undefined;
+    } catch {
+      return;
+    }
+  }
 
   /** DB-mode: access tokens come from the shared account database, nothing is written to `.env`. */
   private get dbMode() {
@@ -369,6 +397,21 @@ export class EbayOAuthClient {
         return this.appAccessToken;
       }
 
+      // Without app credentials there is nothing to mint with; say so instead of
+      // surfacing eBay's opaque "client authentication failed". The token can
+      // still be supplied pre-minted via EBAY_APP_ACCESS_TOKEN.
+      if (!(this.config.clientId && this.config.clientSecret)) {
+        return yield* Effect.fail(
+          new EbayOAuthError({
+            operation: 'getOrRefreshAppAccessToken',
+            message:
+              'This endpoint needs an application (client_credentials) token. ' +
+              'Set EBAY_CLIENT_ID and EBAY_CLIENT_SECRET, or put a freshly minted ' +
+              'app token in EBAY_APP_ACCESS_TOKEN (see .env.example for the curl command).',
+          }),
+        );
+      }
+
       const authUrl = `${getBaseUrl(this.config.environment, this.config.apiBaseUrl)}/identity/v1/oauth2/token`;
       const credentials = Buffer.from(
         `${this.config.clientId}:${this.config.clientSecret}`,
@@ -398,20 +441,26 @@ export class EbayOAuthClient {
       this.appAccessToken = tokenData.access_token;
       this.appAccessTokenExpiry = createAppAccessTokenExpiry(tokenData.expires_in);
 
-      // Update .env file with app access token
-      yield* this.credentialStore
-        .write({
-          EBAY_APP_ACCESS_TOKEN: this.appAccessToken ?? '',
-        })
-        .pipe(
-          Effect.mapError((cause) =>
-            mapCredentialStoreError(
-              'getOrRefreshAppAccessToken',
-              'Failed to persist app access token',
-              cause,
+      // The app token belongs to the developer app, not to a seller account, so
+      // it is never written into the shared account database. Persisting it to
+      // the credential file keeps DB mode free of `.env` writes; without client
+      // credentials in DB mode there is nothing to write and the token lives in
+      // memory until it expires.
+      if (!this.dbMode) {
+        yield* this.credentialStore
+          .write({
+            EBAY_APP_ACCESS_TOKEN: this.appAccessToken ?? '',
+          })
+          .pipe(
+            Effect.mapError((cause) =>
+              mapCredentialStoreError(
+                'getOrRefreshAppAccessToken',
+                'Failed to persist app access token',
+                cause,
+              ),
             ),
-          ),
-        );
+          );
+      }
 
       this.config = {
         ...this.config,

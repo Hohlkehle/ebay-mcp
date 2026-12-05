@@ -606,3 +606,52 @@ describe('EbayOAuthClient', () => {
     });
   });
 });
+
+describe('app access token seeding (DB mode)', () => {
+  const futureAppToken = () => {
+    const payload = Buffer.from(
+      JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString('base64url');
+    return `header.${payload}.signature`;
+  };
+
+  const dbConfig = (appAccessToken?: string) => ({
+    clientId: '',
+    clientSecret: '',
+    environment: 'production' as const,
+    accountSlug: 'depotop-de',
+    tokenProvider: {
+      getAccessToken: async () => 'seller-token',
+      invalidate: async () => {},
+      getStatus: async () => ({
+        valid: true,
+        needsReauth: false,
+        accessExpiresAt: null,
+        source: 'db' as const,
+      }),
+    },
+    ...(appAccessToken === undefined ? {} : { appAccessToken }),
+  });
+
+  it('reuses a stored app token while its exp claim is in the future', async () => {
+    const { EbayOAuthClient } = await import('@/auth/oauth.js');
+    const token = futureAppToken();
+    const client = new EbayOAuthClient(dbConfig(token) as never);
+
+    await expect(Effect.runPromise(client.getOrRefreshAppAccessToken())).resolves.toBe(token);
+  });
+
+  it('ignores an expired stored app token', async () => {
+    const { EbayOAuthClient } = await import('@/auth/oauth.js');
+    const expiredPayload = Buffer.from(
+      JSON.stringify({ exp: Math.floor(Date.now() / 1000) - 10 }),
+    ).toString('base64url');
+    const client = new EbayOAuthClient(dbConfig(`header.${expiredPayload}.signature`) as never);
+
+    // No client credentials in DB mode: the failure names the real problem
+    // instead of reusing the expired copy or echoing eBay's opaque 401.
+    const failure = await Effect.runPromise(Effect.flip(client.getOrRefreshAppAccessToken()));
+    expect(failure.message).toContain('client_credentials');
+    expect(failure.message).toContain('EBAY_APP_ACCESS_TOKEN');
+  });
+});
